@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
       undo: '撤销',
       redo: '重做',
       fit: '适应画布',
+      zoomFit: '适应',
       fullscreen: '全屏编辑',
       export: '导出',
       exportHtml: '下载 HTML',
@@ -251,6 +252,7 @@ window.__ModuleLoader__.load({
       undo: 'Undo',
       redo: 'Redo',
       fit: 'Fit',
+      zoomFit: 'Fit',
       fullscreen: 'Fullscreen',
       export: 'Export',
       exportHtml: 'Download HTML',
@@ -1214,6 +1216,7 @@ window.__ModuleLoader__.load({
           tool: readStoredTool(),
           defaultFont: readStoredDefaultFont(),
           zoom: 1,
+          zoomFit: false,
           pan: { x: 40, y: 40 },
           viewport: { w: 0, h: 0 },
           canvas: { w: 0, h: 0 },
@@ -1941,6 +1944,7 @@ window.__ModuleLoader__.load({
         const zoom = clamp(Math.min((canvas.w - margin * 2) / box.w, availableH / box.h, 1.5), MIN_ZOOM, 3)
         this.patch({
           zoom,
+          zoomFit: true,
           pan: {
             x: (canvas.w - box.w * zoom) / 2 - box.x * zoom,
             y: margin + (availableH - box.h * zoom) / 2 - box.y * zoom,
@@ -1953,7 +1957,7 @@ window.__ModuleLoader__.load({
         const next = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM)
         const wx = (sx - pan.x) / zoom
         const wy = (sy - pan.y) / zoom
-        this.patch({ zoom: next, pan: { x: sx - wx * next, y: sy - wy * next } })
+        this.patch({ zoom: next, zoomFit: false, pan: { x: sx - wx * next, y: sy - wy * next } })
       }
 
       setZoom(value) {
@@ -1963,7 +1967,7 @@ window.__ModuleLoader__.load({
         const cy = canvas.h / 2
         const wx = (cx - pan.x) / zoom
         const wy = (cy - pan.y) / zoom
-        this.patch({ zoom: next, pan: { x: cx - wx * next, y: cy - wy * next } })
+        this.patch({ zoom: next, zoomFit: false, pan: { x: cx - wx * next, y: cy - wy * next } })
       }
 
       screenPoint(event, rect) {
@@ -2817,20 +2821,18 @@ window.__ModuleLoader__.load({
       .dsh-ds-root button { font: inherit; color: inherit; }
       .dsh-ds-root input, .dsh-ds-root textarea, .dsh-ds-root select { font: inherit; color: inherit; }
       .dsh-ds-toolbar {
-        display: flex; align-items: center; gap: 4px;
+        display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
         min-height: 38px; padding: 4px 6px;
         border-bottom: 1px solid var(--ds-line);
         background: var(--ds-panel);
         position: relative;
-        overflow-x: auto; overflow-y: hidden;
-        scrollbar-width: none;
+        overflow: visible;
       }
-      .dsh-ds-toolbar::-webkit-scrollbar { display: none; }
       .dsh-ds-divider { width: 1px; height: 18px; background: var(--ds-line); margin: 0 3px; flex: none; }
       .dsh-ds-pages {
-        display: flex; align-items: center; gap: 3px; min-height: 32px; padding: 3px 8px;
-        border-bottom: 1px solid var(--ds-line); background: var(--ds-bg);
-        overflow-x: auto; overflow-y: hidden; flex: none; scrollbar-width: none;
+        display: flex; align-items: center; gap: 2px; padding: 0;
+        overflow-x: auto; overflow-y: hidden; flex: 0 1 auto; max-width: 46%;
+        scrollbar-width: none;
       }
       .dsh-ds-pages::-webkit-scrollbar { display: none; }
       .dsh-ds-page {
@@ -2873,12 +2875,26 @@ window.__ModuleLoader__.load({
       .dsh-ds-save.saving { background: var(--ds-accent); animation: dsh-ds-pulse 1s infinite; }
       @keyframes dsh-ds-pulse { 50% { opacity: .35; } }
       .dsh-ds-zoom {
+        display: inline-flex; align-items: center; gap: 2px;
         min-width: 38px; height: 24px; padding: 0 4px;
         border: 1px solid transparent; border-radius: 6px;
         background: transparent; color: var(--ds-muted);
         font-variant-numeric: tabular-nums; cursor: pointer;
       }
       .dsh-ds-zoom:hover { background: var(--ds-panel-2); color: var(--ds-text); }
+      .dsh-ds-zoomwrap { position: relative; flex: none; }
+      .dsh-ds-zoommenu {
+        position: absolute; top: calc(100% + 4px); right: 0; z-index: 45;
+        display: flex; flex-direction: column; gap: 2px; min-width: 86px; padding: 4px;
+        border: 1px solid var(--ds-line); border-radius: 8px; background: var(--ds-panel);
+        box-shadow: 0 10px 26px rgba(15,23,42,.2);
+      }
+      .dsh-ds-zoommenu button {
+        height: 24px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent;
+        color: var(--ds-text); font-size: 11px; text-align: left; cursor: pointer; white-space: nowrap;
+      }
+      .dsh-ds-zoommenu button:hover { background: var(--ds-panel-2); color: var(--ds-accent); }
+      .dsh-ds-zoommenu-divider { height: 1px; background: var(--ds-line); margin: 2px 4px; }
       .dsh-ds-main { flex: 1; min-height: 0; display: flex; }
       .dsh-ds-panel {
         width: 188px; flex: none; min-height: 0;
@@ -3121,7 +3137,7 @@ window.__ModuleLoader__.load({
       .dsh-ds-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
       .dsh-ds-askdock {
         position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%);
-        z-index: 26; width: min(560px, calc(100% - 24px)); max-width: 560px;
+        z-index: 26; width: min(380px, calc(100% - 24px)); max-width: 380px;
         display: flex; flex-direction: column; align-items: stretch; gap: 5px;
       }
       .dsh-ds-dock {
@@ -3148,10 +3164,10 @@ window.__ModuleLoader__.load({
       .dsh-ds-dock-ask.on { background: color-mix(in srgb, var(--ds-accent) 16%, transparent); color: var(--ds-accent); }
       .dsh-ds-askrow { display: flex; align-items: center; gap: 4px; width: 100%; }
       .dsh-ds-askcomment {
-        width: 28px; height: 28px; flex: none; padding: 0; border-radius: 999px;
+        width: 38px; height: 38px; flex: none; padding: 0; border-radius: 999px;
         display: inline-flex; align-items: center; justify-content: center;
         border: 1px solid var(--ds-line); background: var(--ds-panel); color: var(--ds-muted);
-        cursor: pointer; box-shadow: 0 6px 18px rgba(15,23,42,.12);
+        cursor: pointer; box-shadow: 0 8px 24px rgba(15,23,42,.16);
       }
       .dsh-ds-askcomment:hover { color: var(--ds-text); border-color: var(--ds-accent); }
       .dsh-ds-askcomment.on { background: var(--ds-accent); border-color: var(--ds-accent); color: #fff; }
@@ -3160,13 +3176,13 @@ window.__ModuleLoader__.load({
         display: flex; align-items: center; gap: 3px;
         padding: 4px 5px 4px 7px;
         border: 1px solid var(--ds-line); border-radius: 999px;
-        background: color-mix(in srgb, var(--ds-panel) 92%, transparent);
+        background: var(--ds-panel);
         box-shadow: 0 8px 24px rgba(15,23,42,.16);
-        backdrop-filter: blur(8px);
       }
       .dsh-ds-ask .dsh-ds-queuebtn {
-        width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 999px;
-        display: inline-flex; align-items: center; justify-content: center;
+        width: auto; height: 26px; flex: none; padding: 0 8px; border: 0; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+        font-size: 11px; white-space: nowrap;
         background: color-mix(in srgb, var(--ds-accent) 14%, transparent); color: var(--ds-accent); cursor: pointer;
       }
       .dsh-ds-ask .dsh-ds-queuebtn:hover { background: color-mix(in srgb, var(--ds-accent) 24%, transparent); }
@@ -3443,22 +3459,42 @@ window.__ModuleLoader__.load({
               }, h(Icon, { name: 'close', size: 10 }))
               : null,
           )),
-        h('button', { type: 'button', className: 'dsh-ds-page-add', onClick: () => store.addPage(), title: t('addPage') },
-          h(Icon, { name: 'plus', size: 12 }), h('span', null, t('addPage'))),
+        h('button', { type: 'button', className: 'dsh-ds-page-add', onClick: () => store.addPage(), title: t('addPage'), 'aria-label': t('addPage') },
+          h(Icon, { name: 'plus', size: 14 })),
       )
     }
 
-    function Toolbar({ store, state, t }) {
+    function Toolbar({ store, state, t, openFullscreen }) {
+      const [zoomOpen, setZoomOpen] = useState(false)
       const saveClass = state.saving ? 'saving' : state.dirty ? 'dirty' : ''
+      const zoomLabel = state.zoomFit ? t('zoomFit') : `${Math.round(state.zoom * 100)}%`
       return h('div', { className: 'dsh-ds-toolbar' },
         h('div', { className: 'dsh-ds-save ' + saveClass, title: state.saving ? t('saving') : state.dirty ? t('unsaved') : t('saved') }),
+        state.doc ? h(PageBar, { store, state, t }) : null,
+        h('span', { className: 'dsh-ds-divider' }),
         h(IconButton, { icon: 'undo', label: t('undo'), disabled: !state.history.past.length, onClick: () => store.undo() }),
         h(IconButton, { icon: 'redo', label: t('redo'), disabled: !state.history.future.length, onClick: () => store.redo() }),
         h('span', { className: 'dsh-ds-spacer' }),
         h(IconButton, { icon: 'layers', label: t('layers'), active: state.panelOpen && state.panelTab === 'layers', onClick: () => store.togglePanel('layers') }),
         h(IconButton, { icon: 'props', label: t('properties'), active: state.panelOpen && state.panelTab === 'properties', onClick: () => store.togglePanel('properties') }),
-        h('button', { type: 'button', className: 'dsh-ds-zoom', title: t('zoom'), onClick: () => store.setZoom(1) }, `${Math.round(state.zoom * 100)}%`),
-        h(IconButton, { icon: 'fit', label: t('fit'), onClick: () => store.fitView() }),
+        h('div', { className: 'dsh-ds-zoomwrap' },
+          h('button', {
+            type: 'button', className: 'dsh-ds-zoom', title: t('zoom'), 'aria-expanded': zoomOpen,
+            onClick: () => setZoomOpen(!zoomOpen),
+          }, h('span', null, zoomLabel), h(Icon, { name: 'chevronDown', size: 11 })),
+          zoomOpen ? h('div', { className: 'dsh-ds-zoommenu' },
+            ...[50, 75, 100, 125, 150, 200].map((percent) => h('button', {
+              key: percent, type: 'button',
+              onClick: () => { store.setZoom(percent / 100); setZoomOpen(false) },
+            }, `${percent}%`)),
+            h('span', { className: 'dsh-ds-zoommenu-divider' }),
+            h('button', {
+              type: 'button',
+              onClick: () => { store.fitView(); setZoomOpen(false) },
+            }, t('zoomFit')),
+          ) : null,
+        ),
+        h(IconButton, { icon: 'expand', label: t('fullscreen'), onClick: openFullscreen }),
         h(IconButton, { icon: 'brief', label: t('brief'), active: state.briefOpen, onClick: () => store.patch({ briefOpen: !state.briefOpen }) }),
         h(IconButton, { icon: 'download', label: t('export'), active: state.exportOpen, onClick: () => store.patch({ exportOpen: !state.exportOpen }) }),
         h(IconButton, { icon: 'settings', label: t('settings'), active: state.settingsOpen, onClick: () => store.patch({ settingsOpen: !state.settingsOpen }) }),
@@ -4542,7 +4578,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'dsh-ds-queuebtn', title: t('queueAdd'), 'aria-label': t('queueAdd'),
               disabled: state.askSending,
               onClick: () => store.queueRequest(),
-            }, h(Icon, { name: 'queue', size: 15 })),
+            }, h(Icon, { name: 'queue', size: 14 }), h('span', null, t('queueAdd'))),
             h('button', {
               type: 'button', className: 'dsh-ds-send', title: t('askSend'),
               disabled: state.askSending || (!state.askDraft.trim() && queue.length === 0),
@@ -5010,7 +5046,6 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dsh-ds-root', ref: rootRef, onPaste },
         h('style', null, CSS),
         h(Toolbar, { store, state, t, openFullscreen, onImport: triggerImport }),
-        state.doc ? h(PageBar, { store, state, t }) : null,
         h('input', {
           ref: importRef, type: 'file', accept: '.dshdesign,.json,application/json',
           style: { display: 'none' },
