@@ -77,6 +77,20 @@ test('group nodes keep normalized children', () => {
   assert.equal(findNode(doc.nodes, group.id).node.children[0].type, 'rect')
 })
 
+test('comments survive normalization with stable ids', () => {
+  const doc = createPresetDoc('mobile')
+  doc.comments = [
+    { id: 'c1', nodeId: 'n1', nodeName: '按钮', text: '太暗', x: 10, y: 20, pageId: doc.pages[0].id },
+    { text: '没写 id' },
+  ]
+  const normalized = normalizeDoc(doc)
+  assert.equal(normalized.comments.length, 2)
+  assert.equal(normalized.comments[0].id, 'c1')
+  assert.equal(normalized.comments[0].text, '太暗')
+  assert.equal(typeof normalized.comments[1].id, 'string')
+  assert.ok(normalized.comments[1].id.length > 0)
+})
+
 test('store persists and rejects stale writes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-studio-'))
   try {

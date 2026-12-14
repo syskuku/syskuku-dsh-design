@@ -230,6 +230,22 @@ export function normalizeDoc(raw) {
       text: text(raw.brief && raw.brief.text, '', 200000),
     },
     designSystem: text(raw.designSystem, '', 200000),
+    comments: Array.isArray(raw.comments)
+      ? raw.comments
+        .filter((comment) => comment !== null && typeof comment === 'object' && !Array.isArray(comment))
+        .slice(0, 500)
+        .map((comment, index) => ({
+          id: typeof comment.id === 'string' && comment.id ? comment.id.slice(0, 80) : newId('comment'),
+          nodeId: typeof comment.nodeId === 'string' ? comment.nodeId.slice(0, 80) : '',
+          nodeName: text(comment.nodeName, '', 120),
+          text: text(comment.text, '', 4000),
+          x: num(comment.x, 0),
+          y: num(comment.y, 0),
+          pageId: typeof comment.pageId === 'string' ? comment.pageId.slice(0, 80) : '',
+          createdAt: typeof comment.createdAt === 'number' ? comment.createdAt : Date.now(),
+          order: num(comment.order, index, 0, 100000),
+        }))
+      : [],
     canvas: {
       background: color(raw.canvas && raw.canvas.background, DEFAULT_CANVAS),
     },

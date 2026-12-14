@@ -421,10 +421,29 @@ export function apply(ctx, config = {}) {
           const doc = await store.load(cwd)
           const ids = Array.isArray(body.selectionIds) ? body.selectionIds.filter((id) => typeof id === 'string').slice(0, 50) : []
           const selected = selectionText(doc, ids)
+          const comments = Array.isArray(body.comments)
+            ? body.comments
+              .filter((comment) => comment && typeof comment === 'object' && typeof comment.text === 'string' && comment.text.trim())
+              .slice(0, 100)
+            : []
+          const commentText = comments.length
+            ? [
+              `【设计评论】共 ${comments.length} 条，请逐条处理，能直接改稿就调用 designer 工具改。`,
+              ...comments.map((comment, index) => {
+                const target = comment.nodeName ? `${comment.nodeName}（${comment.nodeId}）` : '未绑定图层'
+                return `${index + 1}. 位置 (${Math.round(Number(comment.x) || 0)}, ${Math.round(Number(comment.y) || 0)}) · ${target}\n   ${String(comment.text).slice(0, 2000)}`
+              }),
+            ].join('\n')
+            : ''
           agent.followup({
             id: randomUUID(),
             role: 'user',
-            content: [{ type: 'text', text: askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined) }],
+            content: [{
+              type: 'text',
+              text: commentText
+                ? `${askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined)}\n\n${commentText}`
+                : askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined),
+            }],
             source: { kind: 'user' },
           })
           sendJson(res, 200, { ok: true, queued: true, version: doc.version })

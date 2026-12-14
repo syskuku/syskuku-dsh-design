@@ -120,6 +120,26 @@ window.__ModuleLoader__.load({
       askSend: '发送',
       askQueued: '已发给 AI，回答会出现在左侧对话',
       askFail: '发送失败',
+      comment: '评论',
+      commentPlaceholder: '写下这里要改什么，比如：按钮颜色偏暗，改成主色',
+      commentAdd: '添加评论',
+      commentCancel: '取消',
+      commentSend: '一次性发给 AI',
+      commentSent: '评论已发给 AI',
+      commentEmpty: '还没有评论',
+      commentClear: '清空评论',
+      commentCount: '{n} 条评论',
+      commentPrompt: '我在这份设计上留了几条评论，请按评论逐条修改稿子。',
+      commentList: '本页评论',
+      settings: '设置',
+      about: '关于',
+      aboutDesc: 'DSH UI 设计器 · 在右侧栏直接画界面、改稿，并随时让 AI 一起改。',
+      aboutHome: '项目主页',
+      aboutRepo: 'GitHub 仓库',
+      aboutSite: '个人网站',
+      aboutBili: '哔哩哔哩',
+      aboutStar: '如果这个插件帮到了你，去仓库点个 Star、关注一下作者吧。',
+      aboutAuthor: '作者 Syskuku',
       designImported: '设计文件已导入',
       designImportFail: '设计文件导入失败',
       designImportReplace: '导入会替换当前设计稿，继续吗？',
@@ -278,6 +298,26 @@ window.__ModuleLoader__.load({
       askSend: 'Send',
       askQueued: 'Sent to the agent; the answer appears in the conversation',
       askFail: 'Could not send',
+      comment: 'Comment',
+      commentPlaceholder: 'What should change here? e.g. the button is too dark, use the brand color',
+      commentAdd: 'Add comment',
+      commentCancel: 'Cancel',
+      commentSend: 'Send all to the agent',
+      commentSent: 'Comments sent to the agent',
+      commentEmpty: 'No comments yet',
+      commentClear: 'Clear comments',
+      commentCount: '{n} comments',
+      commentPrompt: 'I left comments on this design; please change the design to address each one.',
+      commentList: 'Comments on this page',
+      settings: 'Settings',
+      about: 'About',
+      aboutDesc: 'DSH UI designer: sketch and edit interfaces in the right sidebar, with the agent alongside.',
+      aboutHome: 'Project home',
+      aboutRepo: 'GitHub repository',
+      aboutSite: 'Personal site',
+      aboutBili: 'Bilibili',
+      aboutStar: 'If this plugin helps you, star the repo and follow the author.',
+      aboutAuthor: 'By Syskuku',
       designImported: 'Design file imported',
       designImportFail: 'Could not import the design file',
       designImportReplace: 'Importing replaces the current design. Continue?',
@@ -858,6 +898,17 @@ window.__ModuleLoader__.load({
       return node
     }
 
+    const TOOL_IDS = ['select', 'frame', 'rect', 'ellipse', 'text', 'image', 'hand', 'comment']
+
+    function readStoredTool() {
+      try {
+        const saved = localStorage.getItem('dsh.designer.tool') || ''
+        return TOOL_IDS.includes(saved) ? saved : 'hand'
+      } catch {
+        return 'hand'
+      }
+    }
+
     class EditorStore {
       constructor(sessionId) {
         this.sessionId = sessionId
@@ -875,7 +926,7 @@ window.__ModuleLoader__.load({
           editSeq: 0,
           selection: [],
           hoverId: null,
-          tool: 'select',
+          tool: readStoredTool(),
           zoom: 1,
           pan: { x: 40, y: 40 },
           viewport: { w: 0, h: 0 },
@@ -896,11 +947,17 @@ window.__ModuleLoader__.load({
           toast: null,
           askDraft: '',
           askSending: false,
+          commentSending: false,
           checkingUpdate: false,
           updateInfo: null,
           spaceHeld: false,
           exportOpen: false,
           briefOpen: false,
+          commentMode: false,
+          commentDraft: null,
+          commentText: '',
+          settingsOpen: false,
+          pluginVersion: '',
           guides: [],
         }
         this.disposed = false
@@ -1186,11 +1243,96 @@ window.__ModuleLoader__.load({
       }
 
       setTool(tool) {
-        this.patch({ tool, editingId: null })
+        this.patch({ tool, editingId: null, commentMode: tool === 'comment' ? this.state.commentMode : false })
+        try { localStorage.setItem('dsh.designer.tool', tool) } catch { /* storage may be unavailable */ }
       }
 
       setSelection(ids) {
         this.patch({ selection: ids })
+      }
+
+      startComment(point) {
+        this.patch({
+          commentDraft: { x: Math.round(point.x), y: Math.round(point.y), nodeId: '', nodeName: '' },
+          commentText: '',
+          selection: [],
+        })
+      }
+
+      cancelComment() {
+        this.patch({ commentDraft: null, commentText: '' })
+      }
+
+      saveComment() {
+        const draft = this.state.commentDraft
+        const text = this.state.commentText.trim()
+        if (!draft) return
+        if (!text) {
+          this.cancelComment()
+          return
+        }
+        const comment = {
+          id: newId('comment'),
+          nodeId: draft.nodeId || '',
+          nodeName: draft.nodeName || '',
+          text,
+          x: draft.x,
+          y: draft.y,
+          pageId: this.state.doc ? this.state.doc.activePageId : '',
+          createdAt: Date.now(),
+          order: (this.state.doc && this.state.doc.comments ? this.state.doc.comments.length : 0),
+        }
+        const next = [...((this.state.doc && this.state.doc.comments) || []), comment]
+        this.patch({ commentDraft: null, commentText: '' })
+        this.commit((doc) => { doc.comments = next })
+      }
+
+      removeComment(id) {
+        this.commit((doc) => {
+          doc.comments = (doc.comments || []).filter((comment) => comment.id !== id)
+        })
+      }
+
+      clearComments() {
+        this.commit((doc) => { doc.comments = [] })
+      }
+
+      pageComments() {
+        const doc = this.state.doc
+        if (!doc) return []
+        return (doc.comments || []).filter((comment) => !comment.pageId || comment.pageId === doc.activePageId)
+      }
+
+      async sendComments() {
+        const comments = this.pageComments()
+        if (!comments.length) {
+          this.toast(this.t('commentEmpty'), 'warn')
+          return
+        }
+        this.patch({ commentSending: true })
+        try {
+          await api('/ask', {
+            method: 'POST',
+            body: JSON.stringify({
+              sessionId: this.sessionId,
+              prompt: this.t('commentPrompt'),
+              selectionIds: [],
+              comments: comments.map((comment, index) => ({
+                index: index + 1,
+                nodeId: comment.nodeId,
+                nodeName: comment.nodeName,
+                x: comment.x,
+                y: comment.y,
+                text: comment.text,
+              })),
+            }),
+          })
+          this.patch({ commentSending: false })
+          this.toast(this.t('commentSent'), 'ok')
+        } catch (error) {
+          this.patch({ commentSending: false })
+          this.toast(`${this.t('askFail')}: ${error.message}`, 'error')
+        }
       }
 
       toggleSelection(id) {
@@ -2093,7 +2235,7 @@ window.__ModuleLoader__.load({
         this.patch({ checkingUpdate: true })
         try {
           const data = await api('/update')
-          this.patch({ checkingUpdate: false })
+          this.patch({ checkingUpdate: false, pluginVersion: data && data.current ? data.current : this.state.pluginVersion })
           if (!data || data.ok === false) return null
           if (data.hasUpdate && data.latest && data.latest !== this.dismissedUpdate) {
             this.patch({ updateInfo: data })
@@ -2326,6 +2468,50 @@ window.__ModuleLoader__.load({
         max-width: 120px; overflow: hidden; text-overflow: ellipsis;
         padding: 0 6px 0 4px; color: var(--ds-muted); font-size: 10px;
       }
+      .dsh-ds-pin {
+        position: absolute; width: 22px; height: 22px; border-radius: 11px 11px 11px 2px;
+        display: flex; align-items: center; justify-content: center;
+        background: var(--ds-accent); color: #fff; font-size: 11px; font-weight: 700;
+        box-shadow: 0 3px 10px rgba(15,23,42,.28); cursor: default; user-select: none;
+        border: 1.5px solid #fff;
+      }
+      .dsh-ds-comment-draft {
+        position: absolute; z-index: 25; display: flex; flex-direction: column; gap: 6px;
+        padding: 8px; border: 1px solid var(--ds-line); border-radius: 10px;
+        background: var(--ds-panel); box-shadow: 0 14px 36px rgba(15,23,42,.26);
+      }
+      .dsh-ds-comment-draft-head {
+        display: flex; align-items: center; gap: 4px; color: var(--ds-muted); font-size: 10px;
+        max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .dsh-ds-comment-draft-actions { display: flex; gap: 4px; }
+      .dsh-ds-comment-list { display: flex; flex-direction: column; gap: 4px; }
+      .dsh-ds-comment-item {
+        display: flex; align-items: flex-start; gap: 6px;
+        padding: 6px; border: 1px solid var(--ds-line); border-radius: 8px; background: var(--ds-bg);
+      }
+      .dsh-ds-comment-index {
+        flex: none; width: 16px; height: 16px; border-radius: 8px;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: var(--ds-accent); color: #fff; font-size: 9px; font-weight: 700;
+      }
+      .dsh-ds-comment-body { flex: 1; min-width: 0; }
+      .dsh-ds-comment-text { font-size: 11px; line-height: 1.45; word-break: break-word; }
+      .dsh-ds-comment-target { margin-top: 2px; color: var(--ds-muted); font-size: 10px; }
+      .dsh-ds-about-links { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+      .dsh-ds-about-link {
+        display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px;
+        border: 1px solid var(--ds-line); border-radius: 8px; background: var(--ds-bg);
+        color: var(--ds-text); text-decoration: none; font-size: 12px;
+      }
+      .dsh-ds-about-link:hover { border-color: var(--ds-accent); background: var(--ds-panel-2); }
+      .dsh-ds-about-url { margin-left: auto; color: var(--ds-muted); font-size: 10px; }
+      .dsh-ds-about-star {
+        display: flex; align-items: flex-start; gap: 7px; margin-top: 2px; padding: 8px 9px;
+        border: 1px solid color-mix(in srgb, var(--ds-accent) 35%, var(--ds-line));
+        border-radius: 8px; background: color-mix(in srgb, var(--ds-accent) 8%, transparent);
+        color: var(--ds-text); font-size: 11px; line-height: 1.5;
+      }
       .dsh-ds-empty {
         position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
         padding: 16px; pointer-events: none;
@@ -2531,6 +2717,8 @@ window.__ModuleLoader__.load({
       layers: [{ d: 'm12 3 9 5-9 5-9-5 9-5Z' }, { d: 'm4 12 8 4.5 8-4.5' }, { d: 'm4 16 8 4.5 8-4.5' }],
       brief: [{ tag: 'rect', x: 5, y: 4, width: 14, height: 16, rx: 2 }, { d: 'M8 8h8M8 12h8M8 16h5' }],
       refresh: [{ d: 'M20 12a8 8 0 1 1-2.3-5.6' }, { d: 'M20 4v5h-5' }],
+      comment: [{ d: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9A1.5 1.5 0 0 1 18.5 16H12l-5 4v-4H5.5A1.5 1.5 0 0 1 4 14.5v-9Z' }],
+      settings: [{ tag: 'circle', cx: 12, cy: 12, r: 3 }, { d: 'M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.3a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 2.9 14H2.8a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 7a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 2.9V2.8a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 17 4.7a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21.1 10h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.7 1Z' }],
       group: [{ tag: 'rect', x: 4, y: 4, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 13, y: 13, width: 7, height: 7, rx: 1.5 }, { d: 'M11 11h2v2h-2z' }],
       ungroup: [{ tag: 'rect', x: 3, y: 3, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 14, y: 3, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 3, y: 14, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 14, y: 14, width: 7, height: 7, rx: 1.5 }],
       textAlignLeft: [{ d: 'M4 6h16M4 10h10M4 14h16M4 18h8' }],
@@ -2615,13 +2803,14 @@ window.__ModuleLoader__.load({
 
     function Toolbar({ store, state, t }) {
       const tools = [
+        ['hand', 'hand', 'hand', 'H'],
         ['select', 'select', 'select', 'V'],
         ['frame', 'frame', 'frame', 'F'],
         ['rect', 'rect', 'rect', 'R'],
         ['ellipse', 'ellipse', 'ellipse', 'O'],
         ['text', 'text', 'text', 'T'],
         ['image', 'image', 'image', 'I'],
-        ['hand', 'hand', 'hand', 'H'],
+        ['comment', 'comment', 'comment', 'C'],
       ]
       const saveClass = state.saving ? 'saving' : state.dirty ? 'dirty' : ''
       return h('div', { className: 'dsh-ds-toolbar' },
@@ -2639,6 +2828,7 @@ window.__ModuleLoader__.load({
         h(IconButton, { icon: 'fit', label: t('fit'), onClick: () => store.fitView() }),
         h(IconButton, { icon: 'brief', label: t('brief'), active: state.briefOpen, onClick: () => store.patch({ briefOpen: !state.briefOpen }) }),
         h(IconButton, { icon: 'download', label: t('export'), active: state.exportOpen, onClick: () => store.patch({ exportOpen: !state.exportOpen }) }),
+        h(IconButton, { icon: 'settings', label: t('settings'), active: state.settingsOpen, onClick: () => store.patch({ settingsOpen: !state.settingsOpen }) }),
       )
     }
 
@@ -2650,8 +2840,12 @@ window.__ModuleLoader__.load({
         position: 'absolute', left: node.x, top: node.y, width: node.w, height: node.h,
         opacity: node.opacity ?? 1,
         transform: node.rotation ? `rotate(${node.rotation}deg)` : undefined,
-        pointerEvents: 'auto',
-        cursor: state.tool === 'select' ? (node.locked ? 'not-allowed' : node.type === 'text' ? 'text' : 'default') : 'crosshair',
+        pointerEvents: state.tool === 'hand' ? 'none' : 'auto',
+        cursor: state.tool === 'hand'
+          ? 'grab'
+          : state.tool === 'select'
+            ? (node.locked ? 'not-allowed' : node.type === 'text' ? 'text' : 'default')
+            : 'crosshair',
       }
       if (node.type === 'frame') {
         Object.assign(style, {
@@ -2751,7 +2945,6 @@ window.__ModuleLoader__.load({
         : selectedNode && selectedNode.node.autoHeight
           ? handles.filter(([dir]) => dir === 'e' || dir === 'w')
           : handles
-      const toolbarY = top - 8 / zoom
       const barButtons = [
         {
           id: 'lock',
@@ -2789,8 +2982,8 @@ window.__ModuleLoader__.load({
           className: 'dsh-ds-selection-bar',
           style: {
             left,
-            top: toolbarY,
-            transform: `scale(${1 / zoom})`,
+            top: top - 10 / zoom,
+            transform: `translateY(-100%) scale(${1 / zoom})`,
             transformOrigin: 'left bottom',
           },
           onPointerDown: (event) => event.stopPropagation(),
@@ -2887,6 +3080,19 @@ window.__ModuleLoader__.load({
           return
         }
         if (event.button !== 0) return
+        if (state.tool === 'comment') {
+          const rect = event.currentTarget.getBoundingClientRect()
+          const point = store.screenPoint(event, rect)
+          const hit = store.frameAt(point)
+          const hitNode = hit ? hit.node : null
+          store.patch({ commentDraft: {
+            x: Math.round(point.x),
+            y: Math.round(point.y),
+            nodeId: hitNode ? hitNode.id : '',
+            nodeName: hitNode ? hitNode.name : '',
+          }, commentText: '', selection: [] })
+          return
+        }
         if (state.tool === 'select') {
           if (event.target === event.currentTarget) store.clearSelection()
           return
@@ -2932,6 +3138,61 @@ window.__ModuleLoader__.load({
               : { left: guide.x1, top: guide.y, width: guide.x2 - guide.x1, height: 1 / state.zoom },
           })),
           h(SelectionOverlay, { store, state, absMap }),
+          ...(state.doc.comments || [])
+            .filter((comment) => !comment.pageId || comment.pageId === state.doc.activePageId)
+            .map((comment, index) => h('div', {
+              key: comment.id,
+              className: 'dsh-ds-pin',
+              style: {
+                left: comment.x,
+                top: comment.y,
+                transform: `scale(${1 / state.zoom})`,
+                transformOrigin: 'left top',
+              },
+              title: `${index + 1}. ${comment.text}`,
+              onPointerDown: (event) => event.stopPropagation(),
+            }, String(index + 1))),
+          state.commentDraft
+            ? h('div', {
+              className: 'dsh-ds-comment-draft',
+              style: {
+                left: state.commentDraft.x,
+                top: state.commentDraft.y,
+                transform: `scale(${1 / state.zoom})`,
+                transformOrigin: 'left top',
+              },
+              onPointerDown: (event) => event.stopPropagation(),
+            },
+              h('div', { className: 'dsh-ds-comment-draft-head' },
+                h(Icon, { name: 'comment', size: 12 }),
+                h('span', null, state.commentDraft.nodeName || t('comment')),
+              ),
+              h('textarea', {
+                className: 'dsh-ds-input',
+                autoFocus: true,
+                rows: 3,
+                value: state.commentText,
+                placeholder: t('commentPlaceholder'),
+                style: { width: 220, resize: 'vertical' },
+                onChange: (event) => store.patch({ commentText: event.target.value }),
+                onKeyDown: (event) => {
+                  event.stopPropagation()
+                  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault()
+                    store.saveComment()
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    store.cancelComment()
+                  }
+                },
+              }),
+              h('div', { className: 'dsh-ds-comment-draft-actions' },
+                h('button', { type: 'button', className: 'dsh-ds-btn primary', onClick: () => store.saveComment() }, t('commentAdd')),
+                h('button', { type: 'button', className: 'dsh-ds-btn', onClick: () => store.cancelComment() }, t('commentCancel')),
+              ),
+            )
+            : null,
           editing ? h(TextEditor, { store, node: editing.node, abs: absMap[editing.node.id], zoom: state.zoom }) : null,
         ),
         state.doc.nodes.length === 0 ? h(EmptyState, { store, t }) : null,
@@ -3063,7 +3324,7 @@ window.__ModuleLoader__.load({
           onKeyDown: (event) => {
             event.stopPropagation()
             if (event.key === 'Enter') event.currentTarget.blur()
-            if (event.key === 'Escape') {
+          if (event.key === 'Escape') {
               setText(String(Math.round(Number(value) * 10) / 10))
               event.currentTarget.blur()
             }
@@ -3115,6 +3376,7 @@ window.__ModuleLoader__.load({
       useEffect(() => { setTitle(state.doc.title || '') }, [state.doc.title])
       const counts = { frame: 0, rect: 0, ellipse: 0, text: 0, image: 0, total: 0 }
       walk(state.doc.nodes, (node) => { counts[node.type] += 1; counts.total += 1 })
+      const comments = (state.doc.comments || []).filter((comment) => !comment.pageId || comment.pageId === state.doc.activePageId)
       return h('div', { className: 'dsh-ds-inspector' },
         h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-section-title' }, t('doc')),
@@ -3151,6 +3413,37 @@ window.__ModuleLoader__.load({
           ),
         ),
         h('div', { className: 'dsh-ds-section' },
+          h('div', { className: 'dsh-ds-section-title' }, `${t('commentList')} · ${comments.length}`),
+          comments.length
+            ? h('div', { className: 'dsh-ds-comment-list' },
+              ...comments.map((comment, index) => h('div', { key: comment.id, className: 'dsh-ds-comment-item' },
+                h('span', { className: 'dsh-ds-comment-index' }, String(index + 1)),
+                h('div', { className: 'dsh-ds-comment-body' },
+                  h('div', { className: 'dsh-ds-comment-text' }, comment.text),
+                  comment.nodeName ? h('div', { className: 'dsh-ds-comment-target' }, comment.nodeName) : null,
+                ),
+                h('button', {
+                  type: 'button', className: 'dsh-ds-mini', title: t('remove'),
+                  onClick: () => store.removeComment(comment.id),
+                }, h(Icon, { name: 'close', size: 11 })),
+              )),
+            )
+            : h('div', { className: 'dsh-ds-muted', style: { fontSize: 11 } }, t('commentEmpty')),
+          h('div', { className: 'dsh-ds-actions', style: { marginTop: 6 } },
+            h('button', {
+              type: 'button', className: 'dsh-ds-btn primary',
+              disabled: state.commentSending || comments.length === 0,
+              onClick: () => store.sendComments(),
+            }, state.commentSending ? t('saving') : t('commentSend')),
+            comments.length
+              ? h('button', {
+                type: 'button', className: 'dsh-ds-btn',
+                onClick: () => store.setTool('comment'),
+              }, t('commentAdd'))
+              : null,
+          ),
+        ),
+        h('div', { className: 'dsh-ds-section' },
           h('button', { type: 'button', className: 'dsh-ds-btn danger', onClick: () => store.clearCanvas() }, t('clear')),
         ),
       )
@@ -3165,13 +3458,17 @@ window.__ModuleLoader__.load({
       useEffect(() => { setCustomFont(node.fontFamily || '') }, [node.id, node.fontFamily])
       const opacity = Math.round((node.opacity ?? 1) * 100)
       const isCustomFont = Boolean(node.fontFamily) && !FONT_OPTIONS.some(([value]) => value === node.fontFamily)
+      const readSystemFontsOnce = () => {
+        if (systemFonts.length || readingFonts) return
+        readSystemFonts(true)
+      }
       const commitFont = () => {
         const next = fontStack(customFont)
         if (next !== (node.fontFamily || '')) update({ fontFamily: next })
       }
-      const readSystemFonts = async () => {
+      const readSystemFonts = async (silent = false) => {
         if (typeof window.queryLocalFonts !== 'function') {
-          store.toast(t('fontReadUnsupported'), 'warn')
+          if (!silent) store.toast(t('fontReadUnsupported'), 'warn')
           return
         }
         setReadingFonts(true)
@@ -3180,9 +3477,11 @@ window.__ModuleLoader__.load({
           const families = [...new Set(fonts.map((font) => font.family).filter(Boolean))]
             .sort((left, right) => String(left).localeCompare(String(right), 'zh'))
           setSystemFonts(families)
-          store.toast(families.length ? t('fontReadDone', { n: families.length }) : t('fontReadEmpty'), families.length ? 'ok' : 'warn')
+          if (!silent) {
+            store.toast(families.length ? t('fontReadDone', { n: families.length }) : t('fontReadEmpty'), families.length ? 'ok' : 'warn')
+          }
         } catch (error) {
-          store.toast(`${t('fontReadFailed')}: ${error.message}`, 'error')
+          if (!silent) store.toast(`${t('fontReadFailed')}: ${error.message}`, 'error')
         } finally {
           setReadingFonts(false)
         }
@@ -3236,20 +3535,26 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-ds-field', style: { marginTop: 6 } },
             h('span', null, t('fontFamily')),
             h('select', {
-              className: 'dsh-ds-input', value: node.fontFamily || '',
+              className: 'dsh-ds-input',
+              value: node.fontFamily || '',
+              onFocus: readSystemFontsOnce,
+              onMouseDown: readSystemFontsOnce,
               onChange: (event) => {
                 setCustomFont(event.target.value)
                 update({ fontFamily: event.target.value })
               },
             },
               FONT_OPTIONS.map(([value, label]) => h('option', { key: value || 'default', value }, label)),
+              systemFonts.length
+                ? h('optgroup', { label: t('systemFonts') },
+                  ...systemFonts.map((family) => h('option', { key: family, value: fontStack(family) }, family)))
+                : null,
               isCustomFont ? h('option', { value: node.fontFamily }, '自定义 / Custom') : null,
             ),
-            h('div', { style: { display: 'flex', gap: 4, marginTop: 6 } },
+            h('div', { className: 'dsh-ds-field', style: { marginTop: 6 } },
               h('input', {
-                className: 'dsh-ds-input', value: customFont, list: 'dsh-system-fonts',
-                style: { flex: 1, minWidth: 0 },
-                placeholder: t('fontInputHint'),
+                className: 'dsh-ds-input', value: customFont,
+                placeholder: readingFonts ? t('readingFonts') : t('fontInputHint'),
                 onChange: (event) => setCustomFont(event.target.value),
                 onBlur: commitFont,
                 onKeyDown: (event) => {
@@ -3257,15 +3562,7 @@ window.__ModuleLoader__.load({
                   if (event.key === 'Enter') event.currentTarget.blur()
                 },
               }),
-              h('button', {
-                type: 'button', className: 'dsh-ds-btn', disabled: readingFonts,
-                onClick: readSystemFonts,
-              }, readingFonts ? t('readingFonts') : t('readSystemFonts')),
             ),
-            h('datalist', { id: 'dsh-system-fonts' },
-              ...systemFonts.map((family) => h('option', { key: family, value: family })),
-            ),
-            h('div', { className: 'dsh-ds-muted', style: { fontSize: 10 } }, t('fontInputHint')),
           ),
           h('div', { className: 'dsh-ds-grid2', style: { marginTop: 6 } },
             h(NumField, { label: t('fontSize'), value: node.fontSize, onCommit: (v) => update({ fontSize: clamp(v, 6, 400) }) }),
@@ -3588,6 +3885,67 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const ABOUT_LINKS = [
+      { id: 'home', label: 'aboutHome', href: 'https://github.com/syskuku/dsh-design-studio', icon: 'frame' },
+      { id: 'repo', label: 'aboutRepo', href: 'https://github.com/syskuku/dsh-design-studio', icon: 'duplicate' },
+      { id: 'site', label: 'aboutSite', href: 'https://www.imikufans.com', icon: 'image' },
+      { id: 'bili', label: 'aboutBili', href: 'https://space.bilibili.com/473348127', icon: 'comment' },
+    ]
+
+    function SettingsPanel({ store, state, t, onClose }) {
+      return h('div', {
+        className: 'dsh-ds-modal-backdrop',
+        onPointerDown: (event) => { if (event.target === event.currentTarget) onClose() },
+      },
+        h('div', { className: 'dsh-ds-modal', role: 'dialog', 'aria-modal': true, style: { width: 'min(440px, 100%)' }, onPointerDown: (event) => event.stopPropagation() },
+          h('div', { className: 'dsh-ds-modal-head' },
+            h('span', { style: { color: 'var(--ds-accent)' } }, h(Icon, { name: 'settings', size: 16 })),
+            h('span', null, t('settings')),
+            h('span', { className: 'dsh-ds-spacer' }),
+            h(IconButton, { icon: 'close', label: t('close'), onClick: onClose }),
+          ),
+          h('div', { className: 'dsh-ds-modal-body' },
+            h('div', { className: 'dsh-ds-section-title' }, t('about')),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+              h('span', { style: { color: 'var(--ds-accent)' } }, h(DesignerMark, { size: 34 })),
+              h('div', null,
+                h('div', { style: { fontSize: 13, fontWeight: 600 } }, 'DSH UI 设计器'),
+                h('div', { className: 'dsh-ds-muted', style: { fontSize: 11 } }, `${t('aboutAuthor')} · v${state.pluginVersion || '0.1.7'}`),
+              ),
+            ),
+            h('div', { className: 'dsh-ds-muted', style: { fontSize: 11, lineHeight: 1.5 } }, t('aboutDesc')),
+            h('div', { className: 'dsh-ds-about-links' },
+              ...ABOUT_LINKS.map((link) => h('a', {
+                key: link.id,
+                className: 'dsh-ds-about-link',
+                href: link.href,
+                target: '_blank',
+                rel: 'noreferrer noopener',
+              },
+                h(Icon, { name: link.icon, size: 13 }),
+                h('span', null, t(link.label)),
+                h('span', { className: 'dsh-ds-about-url' }, link.href.replace(/^https?:\/\//, '')),
+              )),
+            ),
+            h('div', {
+              className: 'dsh-ds-about-star',
+            },
+              h(Icon, { name: 'comment', size: 13 }),
+              h('span', null, t('aboutStar')),
+            ),
+          ),
+          h('div', { className: 'dsh-ds-modal-foot' },
+            h('a', {
+              className: 'dsh-ds-btn primary', href: 'https://github.com/syskuku/dsh-design-studio',
+              target: '_blank', rel: 'noreferrer noopener', style: { textDecoration: 'none' },
+            }, '★ Star'),
+            h('span', { className: 'dsh-ds-spacer' }),
+            h('button', { type: 'button', className: 'dsh-ds-btn', onClick: onClose }, t('close')),
+          ),
+        ),
+      )
+    }
+
     function UpdateDialog({ store, state, t }) {
       const info = state.updateInfo
       if (!info) return null
@@ -3695,7 +4053,8 @@ window.__ModuleLoader__.load({
             return
           }
           if (event.key === 'Escape') {
-            if (state.briefOpen) store.patch({ briefOpen: false })
+            if (state.settingsOpen) store.patch({ settingsOpen: false })
+            else if (state.briefOpen) store.patch({ briefOpen: false })
             else store.patch({ selection: [], editingId: null, exportOpen: false })
             return
           }
@@ -3712,7 +4071,7 @@ window.__ModuleLoader__.load({
               event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0)
             return
           }
-          const tools = { v: 'select', f: 'frame', r: 'rect', o: 'ellipse', t: 'text', i: 'image', h: 'hand' }
+          const tools = { v: 'select', f: 'frame', r: 'rect', o: 'ellipse', t: 'text', i: 'image', h: 'hand', c: 'comment' }
           if (!mod && tools[event.key.toLowerCase()]) store.setTool(tools[event.key.toLowerCase()])
         }
         const onKeyUp = (event) => {
@@ -3789,6 +4148,7 @@ window.__ModuleLoader__.load({
         state.doc ? h(AskBar, { store, state, t }) : null,
         state.toast ? h('div', { className: `dsh-ds-toast ${state.toast.kind || ''}` }, state.toast.message) : null,
         state.briefOpen && state.doc ? h(BriefPanel, { store, state, t, onClose: () => store.patch({ briefOpen: false }) }) : null,
+        state.settingsOpen ? h(SettingsPanel, { store, state, t, onClose: () => store.patch({ settingsOpen: false }) }) : null,
         state.updateInfo ? h(UpdateDialog, { store, state, t }) : null,
       )
     }

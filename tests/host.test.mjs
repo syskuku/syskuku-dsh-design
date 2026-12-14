@@ -128,6 +128,24 @@ test('host routes, agent handoff, and designer tool', async () => {
     assert.equal(designSystem.version, second.version + 1)
     const full = await tool.execute({ action: 'get' }, exec)
     assert.match(full.doc.designSystem, /# Design system/)
+
+    followups.length = 0
+    state = await call(route, 'POST', '/dsh-designer/ask', {
+      sessionId: 's1',
+      prompt: '按评论改',
+      comments: [
+        { nodeId: 'frame_1', nodeName: 'Desktop', x: 10, y: 20, text: '按钮太暗' },
+        { nodeId: '', nodeName: '', x: 30, y: 40, text: '间距太大' },
+        { text: '   ' },
+      ],
+    })
+    assert.equal(state.body.ok, true)
+    assert.equal(followups.length, 1)
+    const sent = followups[0].content[0].text
+    assert.match(sent, /设计评论/)
+    assert.match(sent, /按钮太暗/)
+    assert.match(sent, /间距太大/)
+    assert.doesNotMatch(sent, /^\s*3\./m)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
