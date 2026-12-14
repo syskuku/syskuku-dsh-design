@@ -1,0 +1,7 @@
+- insert:
+    - id: dsh-design-studio
+      name: '@local/dsh-design-studio'
+      config:
+        dataDir: ''
+        maxDocBytes: 16777216
+        repository: syskuku/dsh-design-studio

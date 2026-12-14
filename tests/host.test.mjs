@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import test from 'node:test'
+import { apply, compareVersions } from '../index.js'
+
+function makeContext(cwd) {
+  const captured = { routes: [], tools: [] }
+  const followups = []
+  const agent = {
+    session: { cwd },
+    followup(message) { followups.push(message) },
+  }
+  const ctx = {
+    effect(fn) { return fn() },
+    webServer: {
+      register(route) {
+        captured.routes.push(route)
+        return () => {}
+      },
+    },
+    tools: {
+      register(tool) {
+        captured.tools.push(tool)
+        return () => {}
+      },
+    },
+    agents: { get(id) { return id === 's1' ? agent : undefined } },
+    workingDirectory: { get() { return cwd } },
+  }
+  return { ctx, captured, followups }
+}
+
+function request(method, url, body) {
+  const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+  req.method = method
+  req.url = url
+  req.headers = { 'content-type': 'application/json' }
+  return req
+}
+
+function response() {
+  const state = { status: 200, headers: {}, body: undefined }
+  const res = {
+    setHeader(name, value) { state.headers[name] = value },
+    end(value) {
+      state.body = value === undefined ? undefined : JSON.parse(value)
+      state.ended = true
+    },
+  }
+  return { res, state }
+}
+
+async function call(route, method, url, body) {
+  const { res, state } = response()
+  await route.handler(request(method, url, body), res)
+  return state
+}
+
+test('host routes, agent handoff, and designer tool', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-host-'))
+  try {
+    const cwd = path.join(root, 'workspace')
+    const { ctx, captured, followups } = makeContext(cwd)
+    apply(ctx, { dataDir: root })
+    assert.equal(captured.routes.length, 1)
+    assert.equal(captured.tools.length, 1)
+    const route = captured.routes[0]
+    assert.equal(route.kind, 'prefix')
+    assert.equal(route.path, '/dsh-designer')
+
+    let state = await call(route, 'GET', '/dsh-designer/doc?sessionId=s1')
+    assert.equal(state.body.ok, true)
+    assert.equal(state.body.version, 1)
+    assert.equal(state.body.doc.nodes.length, 0)
+
+    const frame = {
+      id: 'frame_1', type: 'frame', name: 'Desktop', x: 0, y: 0, w: 800, h: 600,
+      fill: '#ffffff', radius: 12, clip: true, children: [],
+    }
+    state = await call(route, 'PUT', '/dsh-designer/doc', {
+      sessionId: 's1', baseVersion: 1, doc: { title: 'T', canvas: { background: '#eef0f3' }, nodes: [frame] },
+    })
+    assert.equal(state.body.ok, true)
+    assert.equal(state.body.version, 2)
+
+    state = await call(route, 'GET', '/dsh-designer/doc?sessionId=s1&since=2')
+    assert.equal(state.body.unchanged, true)
+
+    state = await call(route, 'POST', '/dsh-designer/ask', {
+      sessionId: 's1', prompt: '把标题改大一点', selectionIds: ['frame_1'],
+    })
+    assert.equal(state.body.ok, true)
+    assert.equal(followups.length, 1)
+    assert.equal(followups[0].role, 'user')
+    assert.equal(followups[0].source.kind, 'user')
+    assert.match(followups[0].content[0].text, /把标题改大一点/)
+    assert.match(followups[0].content[0].text, /Desktop/)
+
+    const tool = captured.tools[0]
+    assert.equal(tool.parameters.type, 'object')
+    assert.deepEqual(tool.parameters.required, ['action'])
+    assert.equal(tool.parameters.properties.nodeJson.type, 'string')
+    assert.equal(tool.parameters.properties.patchJson.type, 'string')
+    assert.equal(tool.parameters.properties.docJson.type, 'string')
+    assert.equal(Object.values(tool.parameters.properties).some((parameter) => parameter.type === 'object'), false)
+    const exec = { agent: { session: { cwd } } }
+    const summary = await tool.execute({ action: 'summary' }, exec)
+    assert.equal(summary.version, 2)
+    assert.equal(summary.summary.counts.frame, 1)
+
+    const added = await tool.execute({
+      action: 'add',
+      parentId: 'frame_1',
+      nodeJson: JSON.stringify({ type: 'rect', name: 'Card', x: 12, y: 12, w: 100, h: 60, fill: '#ff0000' }),
+    }, exec)
+    assert.equal(added.version, 3)
+    assert.equal(added.node.type, 'rect')
+
+    const second = await tool.execute({ action: 'preset', preset: 'mobile', title: '第二屏' }, exec)
+    assert.equal(second.summary.frames.length, 2)
+    assert.equal(second.node.name, '第二屏')
+    assert.ok(second.node.x > 800)
+
+    const designSystem = await tool.execute({ action: 'designSystem', markdown: '# Design system\n\n## Colors\n' }, exec)
+    assert.equal(designSystem.version, second.version + 1)
+    const full = await tool.execute({ action: 'get' }, exec)
+    assert.match(full.doc.designSystem, /# Design system/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('version comparison handles releases and prereleases', () => {
+  assert.equal(compareVersions('0.1.5', '0.1.5'), 0)
+  assert.equal(compareVersions('v0.1.6', '0.1.5'), 1)
+  assert.equal(compareVersions('0.1.5', '0.1.5-rc.1'), 1)
+  assert.equal(compareVersions('0.1.5-rc.1', '0.1.5'), -1)
+})

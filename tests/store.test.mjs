@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import {
+  ConflictError,
+  DocStore,
+  addNode,
+  createPresetDoc,
+  duplicateNode,
+  findNode,
+  normalizeDoc,
+  removeNode,
+  summarizeDoc,
+  updateNode,
+} from '../store.js'
+
+test('document operations keep ids and structure', () => {
+  const doc = createPresetDoc('mobile', 'Demo')
+  assert.equal(doc.nodes.length, 1)
+  assert.equal(doc.nodes[0].type, 'frame')
+  assert.equal(doc.nodes[0].w, 390)
+  assert.equal(doc.nodes[0].autoHeight, true)
+  assert.equal(doc.nodes[0].minHeight, 844)
+
+  const rect = addNode(doc, { type: 'rect', name: 'Card', x: 12, y: 24, w: 100, h: 80, fill: '#ff0000' }, doc.nodes[0].id)
+  assert.equal(doc.nodes[0].children.length, 1)
+  assert.equal(findNode(doc.nodes, rect.id).parent.id, doc.nodes[0].id)
+
+  updateNode(doc, rect.id, { x: 30, fill: '#00ff00', ignored: true })
+  assert.equal(findNode(doc.nodes, rect.id).node.x, 30)
+  assert.equal(findNode(doc.nodes, rect.id).node.fill, '#00ff00')
+
+  const copy = duplicateNode(doc, rect.id)
+  assert.notEqual(copy.id, rect.id)
+  assert.equal(doc.nodes[0].children.length, 2)
+
+  removeNode(doc, rect.id)
+  assert.equal(doc.nodes[0].children.length, 1)
+  assert.equal(summarizeDoc(doc).counts.rect, 1)
+})
+
+test('auto-height frames grow with children and text keeps its font', () => {
+  const doc = createPresetDoc('mobile')
+  addNode(doc, {
+    type: 'text', name: 'Long page', x: 20, y: 1200, w: 350, h: 60,
+    text: 'Hello', fontFamily: '"Noto Sans SC", sans-serif',
+  }, doc.nodes[0].id)
+  const normalized = normalizeDoc(doc)
+  assert.equal(normalized.nodes[0].h, 1260)
+  assert.equal(normalized.nodes[0].children[0].fontFamily, '"Noto Sans SC", sans-serif')
+})
+
+test('pages keep their names and the active page mirrors nodes', () => {
+  const doc = createPresetDoc('desktop')
+  assert.equal(doc.pages.length, 1)
+  assert.equal(doc.activePageId, doc.pages[0].id)
+  assert.deepEqual(doc.nodes, doc.pages[0].nodes)
+  doc.pages.push({ id: 'p2', name: '第二页', nodes: [] })
+  doc.activePageId = 'p2'
+  doc.nodes = []
+  const normalized = normalizeDoc(doc)
+  assert.equal(normalized.pages.length, 2)
+  assert.equal(normalized.pages[1].name, '第二页')
+  assert.equal(normalized.activePageId, 'p2')
+})
+
+test('group nodes keep normalized children', () => {
+  const doc = createPresetDoc('desktop')
+  const group = addNode(doc, {
+    type: 'group', name: '组合 1', x: 10, y: 20, w: 100, h: 100,
+    children: [{ type: 'rect', x: 0, y: 0, w: 50, h: 50, fill: '#ff0000' }],
+  })
+  assert.equal(group.type, 'group')
+  assert.equal(group.children.length, 1)
+  assert.equal(findNode(doc.nodes, group.id).node.children[0].type, 'rect')
+})
+
+test('store persists and rejects stale writes', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-studio-'))
+  try {
+    const store = new DocStore({ root })
+    const cwd = path.join(root, 'workspace')
+    const first = await store.load(cwd)
+    assert.equal(first.version, 1)
+    assert.equal(first.nodes.length, 0)
+
+    const withFrame = { ...first, nodes: createPresetDoc('desktop').nodes }
+    const saved = await store.save(cwd, withFrame, first.version)
+    assert.equal(saved.version, 2)
+    assert.equal(saved.doc.nodes.length, 1)
+
+    await assert.rejects(
+      () => store.save(cwd, { ...saved.doc, title: 'stale' }, 1),
+      (error) => error instanceof ConflictError && error.doc.version === 2,
+    )
+
+    const mutated = await store.mutate(cwd, (doc) => {
+      addNode(doc, { type: 'text', name: 'Title', x: 10, y: 10, w: 200, h: 40, text: 'Hello' }, doc.nodes[0].id)
+      return 'ok'
+    })
+    assert.equal(mutated.version, 3)
+    assert.equal(mutated.doc.nodes[0].children.length, 1)
+    assert.equal(mutated.result, 'ok')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

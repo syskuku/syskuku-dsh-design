@@ -1,0 +1,484 @@
+/**
+ * Host half of the UI designer bundle.
+ *
+ * It owns durable design documents, the small HTTP surface the sidebar editor
+ * talks to, the model-facing `designer` tool, and the "ask the agent" handoff.
+ */
+import {
+  ConflictError,
+  DesignerError,
+  DocStore,
+  addNode,
+  createEmptyDoc,
+  createPresetDoc,
+  duplicateNode,
+  findNode,
+  normalizeDoc,
+  removeNode,
+  reorderNode,
+  summarizeDoc,
+  updateNode,
+} from './store.js'
+import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+
+export const name = 'dsh-design-studio'
+export const inject = ['webServer', 'tools', 'agents', 'workingDirectory']
+
+const ROUTE = '/dsh-designer'
+const PLUGIN_NAME = 'dsh-design-studio'
+const MAX_BODY_BYTES = 24 * 1024 * 1024
+const require = createRequire(import.meta.url)
+const PLUGIN_VERSION = require('./package.json').version
+
+/** Compare two dotted versions, treating a prerelease as older than its release. */
+export function compareVersions(left, right) {
+  const parse = (value) => {
+    const clean = String(value || '').trim().replace(/^v/i, '')
+    const [core, pre] = clean.split('-', 2)
+    return { parts: core.split('.').map((part) => Number.parseInt(part, 10) || 0), pre: pre || '' }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  for (let index = 0; index < Math.max(a.parts.length, b.parts.length); index += 1) {
+    const difference = (a.parts[index] || 0) - (b.parts[index] || 0)
+    if (difference !== 0) return difference > 0 ? 1 : -1
+  }
+  if (a.pre && !b.pre) return -1
+  if (!a.pre && b.pre) return 1
+  if (a.pre === b.pre) return 0
+  return a.pre > b.pre ? 1 : -1
+}
+
+function sendJson(res, status, value) {
+  if (res.writableEnded || res.headersSent) return
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(JSON.stringify(value))
+}
+
+function writeEvent(res, value) {
+  if (res.writableEnded) return
+  res.write(`data: ${JSON.stringify(value)}\n\n`)
+}
+
+function fail(res, error) {
+  const code = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : 'internal'
+  const status = code === 'conflict' ? 409
+    : code === 'not-found' ? 404
+      : code === 'too-large' ? 413
+        : code === 'unsupported' ? 405
+          : 400
+  const payload = {
+    ok: false,
+    code,
+    message: error instanceof Error ? error.message : String(error),
+  }
+  if (error instanceof ConflictError || (error && error.details && error.details.doc)) {
+    payload.doc = error.details ? error.details.doc : error.doc
+    payload.version = payload.doc && payload.doc.version
+  }
+  sendJson(res, status, payload)
+}
+
+async function readJsonBody(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) {
+      throw new DesignerError('too-large', `request body exceeds ${MAX_BODY_BYTES} bytes`)
+    }
+    chunks.push(chunk)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8')
+  if (!raw.trim()) return {}
+  try {
+    return JSON.parse(raw)
+  } catch {
+    throw new DesignerError('invalid-json', 'request body is not valid JSON')
+  }
+}
+
+function sessionOf(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) {
+    throw new DesignerError('invalid-session', 'sessionId is required')
+  }
+  const agent = ctx.agents.get(sessionId)
+  if (agent === undefined) {
+    throw new DesignerError('not-found', 'the session is not live; open the conversation and try again')
+  }
+  const cwd = ctx.workingDirectory.get(agent.session)
+  return { agent, session: agent.session, cwd }
+}
+
+function nodeLine(node) {
+  return `${node.name || node.id}（${node.type}，${Math.round(node.w)}×${Math.round(node.h)}）`
+}
+
+function parseJsonObject(value, label) {
+  if (value === undefined || value === null || value === '') return undefined
+  if (typeof value === 'object' && !Array.isArray(value)) return value
+  if (typeof value !== 'string') throw new DesignerError('invalid-json', `${label} must be a JSON string`)
+  let parsed
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    throw new DesignerError('invalid-json', `${label} must be valid JSON`)
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new DesignerError('invalid-json', `${label} must decode to a JSON object`)
+  }
+  return parsed
+}
+
+function selectionText(doc, ids) {
+  const selected = []
+  for (const id of ids) {
+    const found = findNode(doc.nodes, id)
+    if (found !== undefined) selected.push(found.node)
+  }
+  return selected
+}
+
+function askText(doc, cwd, selected, prompt, mode) {
+  const summary = summarizeDoc(doc)
+  const activePage = (doc.pages || []).find((page) => page.id === doc.activePageId)
+  const frames = summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}`).join('、') || '无'
+  const picked = selected.map((node) => `选中：${nodeLine(node)}\n${JSON.stringify(node, null, 2).slice(0, 8000)}`).join('\n\n')
+  const brief = doc.brief && typeof doc.brief.text === 'string' ? doc.brief.text.trim().slice(0, 2000) : ''
+  return [
+    '【设计器】我在右侧的「UI 设计器」里向你提问。',
+    `工作区：${cwd}`,
+    `页面：${activePage ? activePage.name : '页面 1'}`,
+    `设计稿：${summary.title}（v${summary.version}），画板：${frames}，图层总数：${summary.counts.total}`,
+    picked || '当前没有选中图层。',
+    ...(brief ? ['设计要求（节选）：', brief, ''] : []),
+    '',
+    '我的问题/要求：',
+    prompt,
+    '',
+    ...(mode === 'design-system'
+      ? [
+        '任务：根据上面的设计要求与当前画布，生成一份可直接执行的 design.md 设计系统文档（Markdown）。',
+        '必须包含：设计原则、颜色 tokens（hex）、字体与字号层级、间距/圆角/阴影、组件规范、页面布局与响应式规则、可用与禁用示例、交付检查清单。',
+        '生成完成后，调用 designer 工具 action="designSystem"，把完整 Markdown 通过 markdown 参数保存到设计器。',
+        '',
+      ]
+      : ['如果这是改稿要求，请直接调用 designer 工具修改这份设计稿，不要只给建议；如果只是提问，请正常回答，不要改稿。']),
+  ].join('\n')
+}
+
+function toolText(value) {
+  const summary = value.summary
+  if (!summary) return value.message || 'ok'
+  const lines = [
+    `设计稿：${summary.title}（v${value.version}）`,
+    `页面：${(summary.pages || []).map((page) => `${page.name}（${page.nodes} 个图层）`).join('、') || '无'}`,
+    `画板：${summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}`).join('、') || '无'}`,
+    `图层：${summary.counts.total}（画板 ${summary.counts.frame}，矩形 ${summary.counts.rect}，椭圆 ${summary.counts.ellipse}，文本 ${summary.counts.text}，图片 ${summary.counts.image}）`,
+  ]
+  if (value.node) lines.push('', JSON.stringify(value.node, null, 2))
+  if (value.doc) lines.push('', JSON.stringify(value.doc, null, 2))
+  return lines.join('\n')
+}
+
+function toolResult(store, cwd, action, args, exec) {
+  return (async () => {
+    const doc = await store.load(cwd)
+    if (action === 'summary') {
+      return { ok: true, version: doc.version, summary: summarizeDoc(doc) }
+    }
+    if (action === 'get') {
+      const id = typeof args.id === 'string' ? args.id : ''
+      if (id) {
+        const found = findNode(doc.nodes, id)
+        if (found === undefined) throw new DesignerError('not-found', `no node "${id}"`)
+        return { ok: true, version: doc.version, summary: summarizeDoc(doc), node: found.node }
+      }
+      return { ok: true, version: doc.version, summary: summarizeDoc(doc), doc }
+    }
+    if (action === 'set' || action === 'preset' || action === 'clear') {
+      const result = await store.mutate(cwd, (draft) => {
+        if (action === 'preset') {
+          const presetDoc = createPresetDoc(typeof args.preset === 'string' ? args.preset : 'desktop')
+          const frame = presetDoc.nodes[0]
+          const maxRight = draft.nodes.reduce((max, node) => Math.max(max, node.x + node.w), 0)
+          frame.x = draft.nodes.length ? Math.round(maxRight + 80) : 0
+          frame.y = 0
+          const base = frame.name.replace(/\s+\d+$/, '')
+          const count = draft.nodes.filter((node) => node.type === 'frame' && node.name.startsWith(base)).length + 1
+          frame.name = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 120) : `${base} ${count}`
+          draft.nodes.push(frame)
+          return { summary: summarizeDoc(draft), node: frame }
+        }
+        if (action === 'clear') {
+          draft.nodes = []
+          const page = (draft.pages || []).find((item) => item.id === draft.activePageId)
+          if (page) page.nodes = []
+          return { summary: summarizeDoc(draft) }
+        }
+        if (args.doc === null || typeof args.doc !== 'object') {
+          throw new DesignerError('invalid-doc', 'set requires a doc object')
+        }
+        const next = normalizeDoc({ ...args.doc, version: draft.version })
+        for (const key of Object.keys(draft)) delete draft[key]
+        Object.assign(draft, next)
+        return { summary: summarizeDoc(draft) }
+      })
+      return { ok: true, version: result.version, summary: result.result.summary, node: result.result.node }
+    }
+    if (action === 'add') {
+      const result = await store.mutate(cwd, (draft) => {
+        if (args.node === null || typeof args.node !== 'object' || Array.isArray(args.node)) {
+          throw new DesignerError('invalid-node', 'add requires a node object')
+        }
+        const created = addNode(draft, args.node, typeof args.parentId === 'string' ? args.parentId : undefined, Number.isFinite(args.index) ? args.index : undefined)
+        return { summary: summarizeDoc(draft), node: created }
+      })
+      return { ok: true, version: result.version, summary: result.result.summary, node: result.result.node }
+    }
+    if (action === 'update') {
+      const id = typeof args.id === 'string' ? args.id : ''
+      if (!id) throw new DesignerError('invalid-id', 'update requires id')
+      const result = await store.mutate(cwd, (draft) => {
+        const updated = updateNode(draft, id, args.patch)
+        return { summary: summarizeDoc(draft), node: updated }
+      })
+      return { ok: true, version: result.version, summary: result.result.summary, node: result.result.node }
+    }
+    if (action === 'remove') {
+      const id = typeof args.id === 'string' ? args.id : ''
+      if (!id) throw new DesignerError('invalid-id', 'remove requires id')
+      const result = await store.mutate(cwd, (draft) => {
+        const removed = removeNode(draft, id)
+        return { summary: summarizeDoc(draft), removed: { id: removed.id, name: removed.name, type: removed.type } }
+      })
+      return { ok: true, version: result.version, summary: result.result.summary, removed: result.result.removed }
+    }
+    if (action === 'duplicate') {
+      const id = typeof args.id === 'string' ? args.id : ''
+      if (!id) throw new DesignerError('invalid-id', 'duplicate requires id')
+      const result = await store.mutate(cwd, (draft) => {
+        const copy = duplicateNode(draft, id)
+        return { summary: summarizeDoc(draft), node: copy }
+      })
+      return { ok: true, version: result.version, summary: result.result.summary, node: result.result.node }
+    }
+    if (action === 'reorder') {
+      const id = typeof args.id === 'string' ? args.id : ''
+      if (!id) throw new DesignerError('invalid-id', 'reorder requires id')
+      const result = await store.mutate(cwd, (draft) => {
+        const moved = reorderNode(draft, id, args.index)
+        return { summary: summarizeDoc(draft), node: moved }
+      })
+      return { ok: true, version: result.version, summary: result.result.summary, node: result.result.node }
+    }
+    if (action === 'designSystem') {
+      const markdown = typeof args.markdown === 'string' ? args.markdown.trim() : ''
+      if (!markdown) throw new DesignerError('invalid-markdown', 'designSystem requires non-empty markdown')
+      const result = await store.mutate(cwd, (draft) => {
+        draft.designSystem = markdown.slice(0, 200000)
+        return summarizeDoc(draft)
+      })
+      return { ok: true, version: result.version, summary: result.result }
+    }
+    throw new DesignerError('unsupported', `unknown designer action "${action}"`)
+  })()
+}
+
+export function apply(ctx, config = {}) {
+  const dataDir = typeof config.dataDir === 'string' && config.dataDir.trim() ? config.dataDir.trim() : undefined
+  const maxDocBytes = Number.isFinite(config.maxDocBytes) && config.maxDocBytes > 0 ? config.maxDocBytes : undefined
+  const repository = typeof config.repository === 'string' && /^[^/]+\/[^/]+$/.test(config.repository.trim())
+    ? config.repository.trim()
+    : 'syskuku/dsh-design-studio'
+  const store = new DocStore({ root: dataDir, maxBytes: maxDocBytes })
+  const streams = new Set()
+  const broadcast = (cwd, doc, origin) => {
+    const key = store.keyFor(cwd)
+    for (const entry of streams) {
+      if (entry.key === key && entry.clientId !== origin) writeEvent(entry.res, { type: 'doc', doc })
+    }
+  }
+  const syncStore = {
+    load: (cwd) => store.load(cwd),
+    save: async (cwd, doc, baseVersion, force, origin) => {
+      const result = await store.save(cwd, doc, baseVersion, force)
+      broadcast(cwd, result.doc, origin)
+      return result
+    },
+    mutate: async (cwd, operation) => {
+      const result = await store.mutate(cwd, operation)
+      broadcast(cwd, result.doc, 'agent')
+      return result
+    },
+  }
+
+  const locate = (sessionId) => sessionOf(ctx, sessionId)
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    path: ROUTE,
+    handler: async (req, res) => {
+      try {
+        const url = new URL(req.url || '/', 'http://dsh.local')
+        if (url.pathname === `${ROUTE}/ping`) {
+          sendJson(res, 200, { ok: true, plugin: PLUGIN_NAME, time: new Date().toISOString() })
+          return
+        }
+        if (url.pathname === `${ROUTE}/update`) {
+          try {
+            const response = await fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
+              headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-design-studio' },
+              signal: AbortSignal.timeout(8000),
+            })
+            if (!response.ok) throw new Error(`GitHub API ${response.status}`)
+            const release = await response.json()
+            const latest = String(release.tag_name || '').replace(/^v/i, '') || PLUGIN_VERSION
+            sendJson(res, 200, {
+              ok: true,
+              current: PLUGIN_VERSION,
+              latest,
+              hasUpdate: compareVersions(latest, PLUGIN_VERSION) > 0,
+              url: typeof release.html_url === 'string' ? release.html_url : '',
+              notes: typeof release.body === 'string' ? release.body.slice(0, 2000) : '',
+            })
+          } catch (error) {
+            sendJson(res, 200, {
+              ok: false,
+              current: PLUGIN_VERSION,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+          return
+        }
+        if (url.pathname === `${ROUTE}/events`) {
+          if (req.method !== 'GET') throw new DesignerError('unsupported', 'use GET for the event stream')
+          const sessionId = url.searchParams.get('sessionId') || ''
+          const clientId = url.searchParams.get('clientId') || ''
+          const { cwd } = locate(sessionId)
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            connection: 'keep-alive',
+            'x-accel-buffering': 'no',
+          })
+          res.write(': connected\n\n')
+          const entry = { key: store.keyFor(cwd), res, clientId }
+          streams.add(entry)
+          const initial = await store.load(cwd)
+          writeEvent(res, { type: 'snapshot', doc: initial })
+          const timer = setInterval(() => {
+            if (!res.writableEnded) res.write(': ping\n\n')
+          }, 20000)
+          const cleanup = () => {
+            clearInterval(timer)
+            streams.delete(entry)
+            if (!res.writableEnded) {
+              try { res.end() } catch { /* already closed */ }
+            }
+          }
+          req.on('close', cleanup)
+          res.on('close', cleanup)
+          return
+        }
+        if (url.pathname === `${ROUTE}/doc`) {
+          if (req.method === 'GET') {
+            const sessionId = url.searchParams.get('sessionId') || ''
+            const { cwd } = locate(sessionId)
+            const doc = await store.load(cwd)
+            const since = Number(url.searchParams.get('since') || '0')
+            if (Number.isFinite(since) && since > 0 && since === doc.version) {
+              sendJson(res, 200, { ok: true, unchanged: true, version: doc.version })
+              return
+            }
+            sendJson(res, 200, { ok: true, doc, version: doc.version, cwd })
+            return
+          }
+          if (req.method === 'PUT') {
+            const body = await readJsonBody(req)
+            if (body.doc === null || typeof body.doc !== 'object' || Array.isArray(body.doc)) {
+              throw new DesignerError('invalid-doc', 'PUT requires a doc object')
+            }
+            const { cwd } = locate(body.sessionId)
+            const saved = await syncStore.save(cwd, body.doc, body.baseVersion, body.force === true, typeof body.clientId === 'string' ? body.clientId : '')
+            sendJson(res, 200, { ok: true, doc: saved.doc, version: saved.version })
+            return
+          }
+          throw new DesignerError('unsupported', 'use GET or PUT for the design document')
+        }
+        if (url.pathname === `${ROUTE}/ask`) {
+          if (req.method !== 'POST') {
+            throw new DesignerError('unsupported', 'use POST to ask the agent')
+          }
+          const body = await readJsonBody(req)
+          const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+          if (!prompt) throw new DesignerError('invalid-prompt', '提问内容不能为空')
+          if (prompt.length > 8000) throw new DesignerError('invalid-prompt', '提问内容过长（最多 8000 字）')
+          const { agent, cwd } = locate(body.sessionId)
+          const doc = await store.load(cwd)
+          const ids = Array.isArray(body.selectionIds) ? body.selectionIds.filter((id) => typeof id === 'string').slice(0, 50) : []
+          const selected = selectionText(doc, ids)
+          agent.followup({
+            id: randomUUID(),
+            role: 'user',
+            content: [{ type: 'text', text: askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined) }],
+            source: { kind: 'user' },
+          })
+          sendJson(res, 200, { ok: true, queued: true, version: doc.version })
+          return
+        }
+        throw new DesignerError('not-found', `no route for ${url.pathname}`)
+      } catch (error) {
+        fail(res, error)
+      }
+    },
+  }), 'dsh-design-studio: routes')
+
+  ctx.effect(() => ctx.tools.register({
+    name: 'designer',
+    description:
+      'Read or edit the UI design open in DSH\'s right-sidebar UI designer. Use it when the user asks to change the design, add/remove elements, or asks about what is on the canvas. Always inspect with summary or get before a large edit. Coordinates are in the frame\'s local space; top-level shapes use the canvas space. Updates are saved immediately and appear in the sidebar. Object arguments are JSON-encoded strings.',
+    // `ctx.tools.register` consumes a finished JSON Schema (it does not compile
+    // the authoring DSL that `defineTool` accepts). Keep this exact shape; object
+    // payloads travel as JSON strings so every provider sees a plain scalar schema.
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['summary', 'get', 'add', 'update', 'remove', 'duplicate', 'reorder', 'set', 'preset', 'clear', 'designSystem'],
+          description: 'summary/get read; add/update/remove/duplicate/reorder change one node; set replaces the whole document; preset adds a device frame to the canvas; clear empties it; designSystem saves the generated design.md.',
+        },
+        id: { type: 'string', description: 'Target node id for get/update/remove/duplicate/reorder.' },
+        parentId: { type: 'string', description: 'Frame id for add. Omit to add at the canvas root.' },
+        index: { type: 'number', description: 'Insertion or reorder index.' },
+        nodeJson: { type: 'string', description: 'JSON-encoded node object for add. type is frame|rect|ellipse|text|image; x/y/w/h and type-specific fields.' },
+        patchJson: { type: 'string', description: 'JSON-encoded fields for update, e.g. {"fill":"#ff7429","x":40}.' },
+        docJson: { type: 'string', description: 'JSON-encoded complete document for set: {"title":"…","canvas":{…},"nodes":[…]}.' },
+        preset: { type: 'string', enum: ['desktop', 'mobile', 'tablet', 'square'], description: 'Device preset for preset.' },
+        title: { type: 'string', description: 'Document title for set/preset/clear.' },
+        markdown: { type: 'string', description: 'Complete design.md Markdown for designSystem.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', properties: {}, additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: toolText(value) }],
+    },
+    timeoutMs: 20000,
+    async execute(args, exec) {
+      if (exec.agent === undefined) {
+        throw new DesignerError('no-agent', 'designer requires an agent session')
+      }
+      const cwd = ctx.workingDirectory.get(exec.agent.session)
+      const node = parseJsonObject(args.nodeJson, 'nodeJson')
+      const patch = parseJsonObject(args.patchJson, 'patchJson')
+      const doc = parseJsonObject(args.docJson, 'docJson')
+      return toolResult(syncStore, cwd, args.action, { ...args, node, patch, doc }, exec)
+    },
+  }), 'dsh-design-studio: designer tool')
+}

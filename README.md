@@ -1,0 +1,56 @@
+# UI 设计器
+
+一个带右侧栏入口的 DSH 插件：在会话右侧打开一块类似 Figma 的画布，直接画界面、拖拽修改，并把选中的图层和问题交给当前会话的 AI。
+
+## 打开
+
+- 右侧栏的 **+** / 起始页里点 **UI 设计器**。
+- 或者在对话标题栏点画笔图标。
+
+## 能做什么
+
+- 一个画布可放多个界面（Desktop / Mobile / Tablet / Square），矩形、椭圆、文本、图片。
+- 手机界面默认“高度随内容”，内容超过 844 会继续向下长，不受固定高度限制。
+- 文本可选预设字体；点“读取系统字体”可列出本机已安装字体（需要浏览器支持 Local Font Access），也可以直接输入字体名。
+- 选中、拖动、八向缩放、多选移动、对齐、图层顺序、显示/隐藏/锁定。
+- 位置、尺寸、填充、圆角、描边、透明度、文字样式。
+- 撤销/重做、复制/粘贴、方向键微调、缩放/平移、适应画布。
+- 导出 HTML、ZIP（含 `index.html` + `design.json`）、JSON、SVG、PNG；复制 JSON。
+- 导出 `.dshdesign` 设计文件，或在“设计文件”菜单里重新导入；设计文件包含画布、设计要求和 design.md。
+- 设计需求面板：导入 `.md`、直接在面板里加要求；点“AI 生成 design.md”让当前会话生成设计系统，生成后自动回到面板，可继续编辑或导出 `design.md`。
+- ZIP 会附带 `design.md`（如有）和 `requirements.md`（如有）。
+- 导出菜单里可以“检查更新”：读取 GitHub 最新 release，有新版本时打开 release 页。
+- 底部提问栏：把当前选中图层和问题发给 AI；AI 可以直接用 `designer` 工具改稿，Host 通过实时事件流把改动推到画布，不需要手动刷新。
+
+## 数据
+
+设计稿按工作区保存在 `~/.dsh/designer/` 下，不写进会话记录。每个工作区一份设计稿，同一工作区的多个会话共享。
+
+## 安装
+
+插件目录本身可以直接安装；打包产物在 `dist/`：
+
+- `dsh-design-studio-<version>.tgz`：npm 包形式，交给 DSH 的插件安装器即可。
+- `dsh-design-studio-<version>.zip`：解压后按本地目录安装。
+
+安装后重启或刷新 DSH 页面；右侧栏起始页/标题栏会出现“设计器”。
+
+### 从 GitHub 安装
+
+```
+plugin_manager install_bundle
+target: github:syskuku/dsh-design-studio#<commit>
+```
+
+或命令行：
+
+```
+dsh plugin --profile desktop install "github:syskuku/dsh-design-studio#<commit>"
+```
+
+## 限制
+
+- 不是完整的 Figma：没有组件、变体、自动布局、原型交互、多人协作、Figma 文件导入。
+- 只有一块画布（可用多个画板），没有多页面。
+- 图片以 data URL 内嵌，单张建议不超过 2 MB；ZIP/HTML 导出会把图片一起打包，不依赖外部文件。
+- 提问栏依赖当前会话的 AI；没有实时连接时会在对话里排队。
