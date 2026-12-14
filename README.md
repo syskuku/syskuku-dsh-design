@@ -39,18 +39,21 @@
 
 ```
 plugin_manager install_bundle
-target: github:syskuku/dsh-design-studio#<commit>
+target: github:syskuku/dsh-design-studio#a1e4d9d2ff6a2b768aa1b09f8c25bdf6d8d0a01b
 ```
 
 或命令行：
 
 ```
-dsh plugin --profile desktop install "github:syskuku/dsh-design-studio#<commit>"
+dsh plugin --profile desktop install "github:syskuku/dsh-design-studio#a1e4d9d2ff6a2b768aa1b09f8c25bdf6d8d0a01b"
 ```
+
+也可以从 [Releases](https://github.com/syskuku/dsh-design-studio/releases/latest) 下载
+`local-dsh-design-studio-0.1.5.tgz` 或 `dsh-design-studio-0.1.5.zip` 安装。
 
 ## 限制
 
 - 不是完整的 Figma：没有组件、变体、自动布局、原型交互、多人协作、Figma 文件导入。
-- 只有一块画布（可用多个画板），没有多页面。
+- 没有多画布；同一页面里可以放多个画板，也可以分成多个页面（页面可命名）。
 - 图片以 data URL 内嵌，单张建议不超过 2 MB；ZIP/HTML 导出会把图片一起打包，不依赖外部文件。
 - 提问栏依赖当前会话的 AI；没有实时连接时会在对话里排队。
