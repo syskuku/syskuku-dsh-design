@@ -134,7 +134,7 @@ test('host routes, agent handoff, and designer tool', async () => {
       sessionId: 's1',
       prompt: '按评论改',
       comments: [
-        { nodeId: 'frame_1', nodeName: 'Desktop', x: 10, y: 20, text: '按钮太暗' },
+        { nodeId: 'r1', nodeName: '主按钮', parentId: 'frame_1', parentName: 'Desktop', x: 10, y: 20, text: '按钮太暗' },
         { nodeId: '', nodeName: '', x: 30, y: 40, text: '间距太大' },
         { text: '   ' },
       ],
@@ -144,8 +144,25 @@ test('host routes, agent handoff, and designer tool', async () => {
     const sent = followups[0].content[0].text
     assert.match(sent, /设计评论/)
     assert.match(sent, /按钮太暗/)
+    assert.match(sent, /组件 主按钮（r1）/)
+    assert.match(sent, /父级组件 Desktop（frame_1）/)
     assert.match(sent, /间距太大/)
     assert.doesNotMatch(sent, /^\s*3\./m)
+
+    followups.length = 0
+    state = await call(route, 'POST', '/dsh-designer/ask', {
+      sessionId: 's1',
+      prompt: '我在设计器里更新了 design.md（设计系统），最新版本见下，请以这版为准。',
+      selectionIds: [],
+      mode: 'design-system-update',
+      designMd: '# 最新设计系统\n\n## Colors\n- primary #ff7429',
+    })
+    assert.equal(state.body.ok, true)
+    assert.equal(followups.length, 1)
+    const designSent = followups[0].content[0].text
+    assert.match(designSent, /【最新 design\.md】/)
+    assert.match(designSent, /最新设计系统/)
+    assert.match(designSent, /primary #ff7429/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -170,6 +170,7 @@ window.__ModuleLoader__.load({
       briefGenerating: '已发给 AI，生成后会自动出现在这里',
       briefNoDesign: '还没有 design.md，点“AI 生成 design.md”',
       briefExportEmpty: '还没有 design.md，先让 AI 生成或手动填写',
+      designSynced: 'design.md 已同步到对话',
       briefPlaceholder: '# 设计要求\n\n- 目标用户：…\n- 风格：…\n- 必须包含：…',
       briefImported: '设计要求已导入',
       briefImportFail: '设计要求导入失败',
@@ -363,6 +364,7 @@ window.__ModuleLoader__.load({
       briefGenerating: 'Sent to the agent; it will appear here when generated',
       briefNoDesign: 'No design.md yet. Generate it with AI or type it.',
       briefExportEmpty: 'No design.md yet. Generate or write it first.',
+      designSynced: 'design.md synced to the conversation',
       briefPlaceholder: '# Requirements\n\n- Audience: …\n- Style: …\n- Must include: …',
       briefImported: 'Design brief imported',
       briefImportFail: 'Could not import the design brief',
@@ -662,6 +664,42 @@ window.__ModuleLoader__.load({
       source.node.y = Math.round(abs.y - parentAbs.y)
       after.siblings.splice(at, 0, source.node)
       return true
+    }
+
+    function visibleNodesInPaintOrder(nodes, out = []) {
+      for (const node of nodes) {
+        if (node.visible === false) continue
+        out.push(node)
+        if (isContainer(node)) visibleNodesInPaintOrder(node.children, out)
+      }
+      return out
+    }
+
+    /** The component under a canvas point: top-most, deepest visible layer. */
+    function nodeAtPoint(nodes, point) {
+      const map = absoluteMap(nodes)
+      const ordered = visibleNodesInPaintOrder(nodes)
+      for (let i = ordered.length - 1; i >= 0; i -= 1) {
+        const node = ordered[i]
+        const box = map[node.id]
+        if (!box) continue
+        if (point.x >= box.x && point.x <= box.x + box.w && point.y >= box.y && point.y <= box.y + box.h) return node
+      }
+      return null
+    }
+
+    /** The comment target: the component itself plus its direct parent component. */
+    function componentTargetAt(nodes, point) {
+      const node = nodeAtPoint(nodes, point)
+      if (!node) return { nodeId: '', nodeName: '', parentId: '', parentName: '' }
+      const found = findNode(nodes, node.id)
+      const parent = found ? found.parent : null
+      return {
+        nodeId: node.id,
+        nodeName: node.name || node.id,
+        parentId: parent ? parent.id : '',
+        parentName: parent ? (parent.name || parent.id) : '',
+      }
     }
 
     function docBBox(doc) {
@@ -1467,8 +1505,9 @@ window.__ModuleLoader__.load({
       }
 
       startComment(point) {
+        const target = componentTargetAt(this.state.doc ? this.state.doc.nodes : [], point)
         this.patch({
-          commentDraft: { x: Math.round(point.x), y: Math.round(point.y), nodeId: '', nodeName: '' },
+          commentDraft: { x: Math.round(point.x), y: Math.round(point.y), ...target },
           commentText: '',
           selection: [],
         })
@@ -1490,6 +1529,8 @@ window.__ModuleLoader__.load({
           id: newId('comment'),
           nodeId: draft.nodeId || '',
           nodeName: draft.nodeName || '',
+          parentId: draft.parentId || '',
+          parentName: draft.parentName || '',
           text,
           x: draft.x,
           y: draft.y,
@@ -1536,6 +1577,8 @@ window.__ModuleLoader__.load({
                 index: index + 1,
                 nodeId: comment.nodeId,
                 nodeName: comment.nodeName,
+                parentId: comment.parentId,
+                parentName: comment.parentName,
                 x: comment.x,
                 y: comment.y,
                 text: comment.text,
@@ -2335,6 +2378,29 @@ window.__ModuleLoader__.load({
         this.commit((doc) => { doc.designSystem = text })
       }
 
+      /** 手动改了 design.md 之后，把它推送进当前对话，让 agent 知道最新版设计系统 */
+      async pushDesignToChat(markdown) {
+        const content = typeof markdown === 'string' ? markdown.trim() : ''
+        if (!content) return false
+        try {
+          await api('/ask', {
+            method: 'POST',
+            body: JSON.stringify({
+              sessionId: this.sessionId,
+              prompt: '我在设计器里更新了 design.md（设计系统），最新版本见下，请以这版为准。',
+              selectionIds: [],
+              mode: 'design-system-update',
+              designMd: content,
+            }),
+          })
+          this.toast(this.t('designSynced'), 'ok')
+          return true
+        } catch (error) {
+          this.toast(`${this.t('askFail')}: ${error.message}`, 'error')
+          return false
+        }
+      }
+
       async importDesign(raw) {
         if (!raw || typeof raw !== 'object' || !Array.isArray(raw.nodes)) {
           this.toast(this.t('notDesignFile'), 'error')
@@ -2879,21 +2945,31 @@ window.__ModuleLoader__.load({
       .dsh-ds-muted { color: var(--ds-muted); }
       .dsh-ds-kv { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; color: var(--ds-muted); }
       .dsh-ds-kv b { color: var(--ds-text); font-weight: 500; }
+      .dsh-ds-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
       .dsh-ds-ask {
-        flex: none; border-top: 1px solid var(--ds-line); background: var(--ds-panel);
-        padding: 7px 8px 8px;
+        position: absolute; top: 10px; right: 10px; z-index: 26;
+        display: flex; align-items: center; gap: 3px;
+        width: min(320px, calc(100% - 20px)); max-width: 320px;
+        padding: 4px 5px 4px 7px;
+        border: 1px solid var(--ds-line); border-radius: 999px;
+        background: color-mix(in srgb, var(--ds-panel) 92%, transparent);
+        box-shadow: 0 8px 24px rgba(15,23,42,.16);
+        backdrop-filter: blur(8px);
       }
-      .dsh-ds-ask-meta { display: flex; align-items: center; gap: 6px; min-height: 14px; margin: 0 2px 5px; color: var(--ds-muted); font-size: 10px; }
-      .dsh-ds-ask-row { display: flex; align-items: flex-end; gap: 6px; }
+      .dsh-ds-ask-dot {
+        flex: none; height: 22px; padding: 0 6px; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 9px; font-weight: 700; letter-spacing: .04em;
+        color: var(--ds-accent); background: color-mix(in srgb, var(--ds-accent) 14%, transparent);
+      }
       .dsh-ds-ask-input {
-        flex: 1; min-height: 34px; max-height: 96px; resize: none;
-        border: 1px solid var(--ds-line); border-radius: 8px;
-        background: var(--ds-bg); color: var(--ds-text); padding: 7px 9px;
-        outline: none; line-height: 1.4; font-size: 12px;
+        flex: 1; min-width: 0; min-height: 26px; max-height: 84px; resize: none;
+        border: 0; border-radius: 0; background: transparent; color: var(--ds-text);
+        padding: 5px 3px; outline: none; line-height: 1.4; font-size: 12px;
       }
-      .dsh-ds-ask-input:focus { border-color: var(--ds-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ds-accent) 16%, transparent); }
+      .dsh-ds-ask-input:focus { box-shadow: none; }
       .dsh-ds-send {
-        width: 32px; height: 32px; flex: none; border: 0; border-radius: 8px;
+        width: 28px; height: 28px; flex: none; border: 0; border-radius: 999px;
         background: var(--ds-accent); color: #fff; cursor: pointer;
         display: inline-flex; align-items: center; justify-content: center;
       }
@@ -3380,14 +3456,8 @@ window.__ModuleLoader__.load({
         if (state.tool === 'comment') {
           const rect = event.currentTarget.getBoundingClientRect()
           const point = store.screenPoint(event, rect)
-          const hit = store.frameAt(point)
-          const hitNode = hit ? hit.node : null
-          store.patch({ commentDraft: {
-            x: Math.round(point.x),
-            y: Math.round(point.y),
-            nodeId: hitNode ? hitNode.id : '',
-            nodeName: hitNode ? hitNode.name : '',
-          }, commentText: '', selection: [] })
+          const target = componentTargetAt(state.doc.nodes, point)
+          store.patch({ commentDraft: { x: Math.round(point.x), y: Math.round(point.y), ...target }, commentText: '', selection: [] })
           return
         }
         if (state.tool === 'select') {
@@ -3462,7 +3532,9 @@ window.__ModuleLoader__.load({
             },
               h('div', { className: 'dsh-ds-comment-draft-head' },
                 h(Icon, { name: 'comment', size: 12 }),
-                h('span', null, state.commentDraft.nodeName || t('comment')),
+                h('span', null, state.commentDraft.nodeName
+                  ? (state.commentDraft.parentName ? `${state.commentDraft.parentName} › ${state.commentDraft.nodeName}` : state.commentDraft.nodeName)
+                  : t('comment')),
               ),
               h('textarea', {
                 className: 'dsh-ds-input',
@@ -3765,7 +3837,10 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dsh-ds-comment-index' }, String(index + 1)),
                 h('div', { className: 'dsh-ds-comment-body' },
                   h('div', { className: 'dsh-ds-comment-text' }, comment.text),
-                  comment.nodeName ? h('div', { className: 'dsh-ds-comment-target' }, comment.nodeName) : null,
+                  comment.nodeName
+                    ? h('div', { className: 'dsh-ds-comment-target' },
+                      comment.parentName ? `${comment.parentName} › ${comment.nodeName}` : comment.nodeName)
+                    : null,
                 ),
                 h('button', {
                   type: 'button', className: 'dsh-ds-mini', title: t('remove'),
@@ -4148,29 +4223,25 @@ window.__ModuleLoader__.load({
         ? t('askSelection', { n: state.selection.length })
         : t('noSelection')
       return h('div', { className: 'dsh-ds-ask' },
-        h('div', { className: 'dsh-ds-ask-meta' },
-          h('span', null, meta),
-          h('span', { style: { marginLeft: 'auto' } }, '回答会出现在左侧对话'),
-        ),
-        h('div', { className: 'dsh-ds-ask-row' },
-          h('textarea', {
-            className: 'dsh-ds-ask-input', rows: 1, value: state.askDraft,
-            placeholder: state.selection.length ? t('askSelection', { n: state.selection.length }) : t('askPlaceholder'),
-            onChange: (event) => store.patch({ askDraft: event.target.value }),
-            onKeyDown: (event) => {
-              event.stopPropagation()
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                store.ask()
-              }
-            },
-          }),
-          h('button', {
-            type: 'button', className: 'dsh-ds-send', title: t('askSend'),
-            disabled: state.askSending || !state.askDraft.trim(),
-            onClick: () => store.ask(),
-          }, state.askSending ? h('span', { className: 'dsh-ds-spin' }) : h(Icon, { name: 'send', size: 16 })),
-        ),
+        h('span', { className: 'dsh-ds-ask-dot', title: meta, 'aria-hidden': true }, 'AI'),
+        h('textarea', {
+          className: 'dsh-ds-ask-input', rows: 1, value: state.askDraft,
+          placeholder: state.selection.length ? t('askSelection', { n: state.selection.length }) : t('askPlaceholder'),
+          title: meta,
+          onChange: (event) => store.patch({ askDraft: event.target.value }),
+          onKeyDown: (event) => {
+            event.stopPropagation()
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              store.ask()
+            }
+          },
+        }),
+        h('button', {
+          type: 'button', className: 'dsh-ds-send', title: t('askSend'),
+          disabled: state.askSending || !state.askDraft.trim(),
+          onClick: () => store.ask(),
+        }, state.askSending ? h('span', { className: 'dsh-ds-spin' }) : h(Icon, { name: 'send', size: 15 })),
       )
     }
 
@@ -4205,7 +4276,10 @@ window.__ModuleLoader__.load({
         if (text !== current) store.setBrief(text)
       }
       const saveDesign = () => {
-        if (design !== currentDesign) store.setDesignSystem(design)
+        if (design !== currentDesign) {
+          store.setDesignSystem(design)
+          if (design.trim()) store.pushDesignToChat(design)
+        }
       }
       const close = () => {
         save()
@@ -4561,7 +4635,10 @@ window.__ModuleLoader__.load({
           h(Banner, { store, state, t }),
           h('div', { className: 'dsh-ds-main' },
             state.wide ? h(LayersPanel, { store, state, t }) : null,
-            h(Canvas, { store, state, t }),
+            h('div', { className: 'dsh-ds-stage' },
+              h(Canvas, { store, state, t }),
+              state.doc ? h(AskBar, { store, state, t }) : null,
+            ),
             state.wide ? h(Inspector, { store, state, t }) : null,
           ),
           !state.wide ? h(BottomPanel, { store, state, t }) : null,
@@ -4593,7 +4670,6 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', onClick: () => { store.copyJson(); store.patch({ exportOpen: false }) } }, t('copyJson')),
         ) : null,
         content,
-        state.doc ? h(AskBar, { store, state, t }) : null,
         state.toast ? h('div', { className: `dsh-ds-toast ${state.toast.kind || ''}` }, state.toast.message) : null,
         state.briefOpen && state.doc ? h(BriefPanel, { store, state, t, onClose: () => store.patch({ briefOpen: false }) }) : null,
         state.settingsOpen ? h(SettingsPanel, { store, state, t, onClose: () => store.patch({ settingsOpen: false }) }) : null,

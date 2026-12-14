@@ -169,7 +169,9 @@ function askText(doc, cwd, selected, prompt, mode) {
         '生成完成后，调用 designer 工具 action="designSystem"，把完整 Markdown 通过 markdown 参数保存到设计器。',
         '',
       ]
-      : ['如果这是改稿要求，请直接调用 designer 工具修改这份设计稿，不要只给建议；如果只是提问，请正常回答，不要改稿。']),
+      : mode === 'design-system-update'
+        ? ['用户刚在设计器里手动修改了 design.md（设计系统，最新内容见下）。请以这版为最新设计系统，后续改稿会遵循它；这条不需要改稿，简短确认即可。']
+        : ['如果这是改稿要求，请直接调用 designer 工具修改这份设计稿，不要只给建议；如果只是提问，请正常回答，不要改稿。']),
   ].join('\n')
 }
 
@@ -436,19 +438,22 @@ export function apply(ctx, config = {}) {
             ? [
               `【设计评论】共 ${comments.length} 条，请逐条处理，能直接改稿就调用 designer 工具改。`,
               ...comments.map((comment, index) => {
-                const target = comment.nodeName ? `${comment.nodeName}（${comment.nodeId}）` : '未绑定图层'
-                return `${index + 1}. 位置 (${Math.round(Number(comment.x) || 0)}, ${Math.round(Number(comment.y) || 0)}) · ${target}\n   ${String(comment.text).slice(0, 2000)}`
+                const target = comment.nodeName ? `组件 ${comment.nodeName}（${comment.nodeId}）` : '未绑定组件（仅坐标）'
+                const parent = comment.parentName ? ` · 父级组件 ${comment.parentName}（${comment.parentId}）` : ''
+                return `${index + 1}. 位置 (${Math.round(Number(comment.x) || 0)}, ${Math.round(Number(comment.y) || 0)}) · ${target}${parent}\n   ${String(comment.text).slice(0, 2000)}`
               }),
             ].join('\n')
             : ''
+          const designMd = typeof body.designMd === 'string' ? body.designMd.trim().slice(0, 60000) : ''
+          const parts = [askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined)]
+          if (designMd) parts.push(`【最新 design.md】\n${designMd}`)
+          if (commentText) parts.push(commentText)
           agent.followup({
             id: randomUUID(),
             role: 'user',
             content: [{
               type: 'text',
-              text: commentText
-                ? `${askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined)}\n\n${commentText}`
-                : askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined),
+              text: parts.join('\n\n'),
             }],
             source: { kind: 'user' },
           })

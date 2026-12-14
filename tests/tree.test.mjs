@@ -10,8 +10,8 @@ const start = source.indexOf('    function findNode(nodes, id, parent = null) {'
 const end = source.indexOf('    function docBBox(doc) {')
 assert.ok(start > 0 && end > start, 'tree helpers are present in client.js')
 const slice = source.slice(start, end)
-const factory = new Function(`${slice}\nreturn { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer }`)
-const { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer } = factory()
+const factory = new Function(`${slice}\nreturn { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer, nodeAtPoint, componentTargetAt }`)
+const { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer, nodeAtPoint, componentTargetAt } = factory()
 
 function makeDoc() {
   const rect = (id, x, y, w = 100, h = 40) => ({ id, type: 'rect', name: id, x, y, w, h })
@@ -134,4 +134,35 @@ test('a container is a frame or a group only', () => {
   assert.equal(isContainer({ type: 'group' }), true)
   assert.equal(isContainer({ type: 'rect' }), false)
   assert.equal(isContainer(null), false)
+})
+
+test('comments hit the deepest visible component and report its parent', () => {
+  const doc = makeDoc()
+  // (30, 120) is inside the frame, the outer group, the inner group and nested rect 'a'
+  const hit = nodeAtPoint(doc.nodes, { x: 30, y: 120 })
+  assert.equal(hit.id, 'a')
+  const target = componentTargetAt(doc.nodes, { x: 30, y: 120 })
+  assert.equal(target.nodeId, 'a')
+  assert.equal(target.nodeName, 'a')
+  assert.equal(target.parentId, 'g2')
+  assert.equal(target.parentName, '内层')
+})
+
+test('comments fall back to the enclosing frame and blank canvas has no target', () => {
+  const doc = makeDoc()
+  // hide the full-bleed background so the frame itself is the top-most thing at (5, 5)
+  findNode(doc.nodes, 'bg').node.visible = false
+  const frameOnly = componentTargetAt(doc.nodes, { x: 5, y: 5 })
+  assert.equal(frameOnly.nodeId, 'f1')
+  assert.equal(frameOnly.parentId, '')
+  const blank = componentTargetAt(doc.nodes, { x: 5000, y: 5000 })
+  assert.equal(blank.nodeId, '')
+  assert.equal(blank.parentName, '')
+})
+
+test('hidden components are skipped when picking a comment target', () => {
+  const doc = makeDoc()
+  findNode(doc.nodes, 'a').node.visible = false
+  const hit = nodeAtPoint(doc.nodes, { x: 30, y: 120 })
+  assert.equal(hit.id, 'g2')
 })

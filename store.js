@@ -238,6 +238,8 @@ export function normalizeDoc(raw) {
           id: typeof comment.id === 'string' && comment.id ? comment.id.slice(0, 80) : newId('comment'),
           nodeId: typeof comment.nodeId === 'string' ? comment.nodeId.slice(0, 80) : '',
           nodeName: text(comment.nodeName, '', 120),
+          parentId: typeof comment.parentId === 'string' ? comment.parentId.slice(0, 80) : '',
+          parentName: text(comment.parentName, '', 120),
           text: text(comment.text, '', 4000),
           x: num(comment.x, 0),
           y: num(comment.y, 0),
