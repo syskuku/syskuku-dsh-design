@@ -178,6 +178,7 @@ window.__ModuleLoader__.load({
       addLayer: '新增界面',
       addScreen: '新增界面',
       screens: '界面',
+      shapeCount: '个图形',
       count: '{n} 个图层',
       zoom: '缩放',
       noDoc: '没有设计稿',
@@ -186,6 +187,7 @@ window.__ModuleLoader__.load({
       readSystemFonts: '读取系统字体',
       readingFonts: '读取中…',
       fontInputHint: '也可以直接输入字体名，比如：方正小标宋简体',
+      fontCustomOption: '自定义字体…',
       fontReadUnsupported: '当前浏览器不支持读取系统字体；直接输入字体名也可以使用',
       fontReadFailed: '读取系统字体失败',
       fontReadEmpty: '没有读到系统字体；直接输入字体名也可以',
@@ -356,6 +358,7 @@ window.__ModuleLoader__.load({
       addLayer: 'Add screen',
       addScreen: 'Add screen',
       screens: 'Screens',
+      shapeCount: 'shapes',
       count: '{n} layers',
       zoom: 'Zoom',
       noDoc: 'No design',
@@ -364,6 +367,7 @@ window.__ModuleLoader__.load({
       readSystemFonts: 'Read system fonts',
       readingFonts: 'Reading…',
       fontInputHint: 'Or type a font name, e.g. Source Han Sans SC',
+      fontCustomOption: 'Custom font…',
       fontReadUnsupported: 'This browser cannot read system fonts; typing the name still works',
       fontReadFailed: 'Could not read system fonts',
       fontReadEmpty: 'No system fonts found; typing the name still works',
@@ -385,6 +389,72 @@ window.__ModuleLoader__.load({
       ['Georgia, serif', 'Georgia'],
       ['"Cascadia Code", Consolas, monospace', '等宽 / Monospace'],
     ]
+
+    const FONT_WEIGHT_CACHE = { families: [], weights: {}, variable: {} }
+    const COMMON_WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
+
+    function familyOfFontStack(stack) {
+      const value = String(stack || '').trim()
+      const first = value.split(',')[0].trim().replace(/^["']|["']$/g, '')
+      return first
+    }
+
+    function weightsForFamily(stack) {
+      const family = familyOfFontStack(stack)
+      if (!family) return null
+      const known = FONT_WEIGHT_CACHE.weights[family]
+      if (!known || !known.length) return null
+      return known
+    }
+
+    const SYSTEM_FONTS = { families: [], status: 'idle', listeners: new Set() }
+
+    function notifyFonts() {
+      for (const listener of SYSTEM_FONTS.listeners) listener()
+    }
+
+    async function loadSystemFonts(force = false) {
+      if (!force && (SYSTEM_FONTS.status === 'loading' || SYSTEM_FONTS.status === 'ready')) return
+      if (SYSTEM_FONTS.status === 'unsupported' && !force) return
+      if (typeof window.queryLocalFonts !== 'function') {
+        SYSTEM_FONTS.status = 'unsupported'
+        notifyFonts()
+        return
+      }
+      SYSTEM_FONTS.status = 'loading'
+      notifyFonts()
+      try {
+        const fonts = await window.queryLocalFonts()
+        const families = [...new Set(fonts.map((font) => font.family).filter(Boolean))]
+          .sort((left, right) => String(left).localeCompare(String(right), 'zh'))
+        for (const font of fonts) {
+          const family = font.family
+          if (!family) continue
+          const weight = Number(font.weight) || 400
+          const bucket = FONT_WEIGHT_CACHE.weights[family] || (FONT_WEIGHT_CACHE.weights[family] = [])
+          if (!bucket.includes(weight)) bucket.push(weight)
+        }
+        for (const family of Object.keys(FONT_WEIGHT_CACHE.weights)) {
+          FONT_WEIGHT_CACHE.weights[family].sort((left, right) => left - right)
+        }
+        SYSTEM_FONTS.families = families
+        SYSTEM_FONTS.status = 'ready'
+      } catch {
+        SYSTEM_FONTS.status = 'failed'
+      }
+      notifyFonts()
+    }
+
+    function useSystemFonts() {
+      const [, force] = useState(0)
+      useEffect(() => {
+        const listener = () => force((value) => value + 1)
+        SYSTEM_FONTS.listeners.add(listener)
+        loadSystemFonts()
+        return () => SYSTEM_FONTS.listeners.delete(listener)
+      }, [])
+      return SYSTEM_FONTS
+    }
 
     function clone(value) {
       return value === undefined ? value : JSON.parse(JSON.stringify(value))
@@ -1779,13 +1849,14 @@ window.__ModuleLoader__.load({
         event.stopPropagation()
         event.preventDefault()
         let selection = this.state.selection
-        if (event.shiftKey) {
+        const additive = event.shiftKey || event.ctrlKey || event.metaKey
+        if (additive) {
           selection = selection.includes(node.id) ? selection.filter((id) => id !== node.id) : [...selection, node.id]
         } else if (!selection.includes(node.id)) {
           selection = [node.id]
         }
         this.patch({ selection, editingId: null })
-        if (node.locked) return
+        if (node.locked || additive) return
         const origins = selection.map((id) => {
           const found = findNode(this.state.doc.nodes, id)
           return found ? { id, x: found.node.x, y: found.node.y } : null
@@ -2498,6 +2569,12 @@ window.__ModuleLoader__.load({
       .dsh-ds-comment-body { flex: 1; min-width: 0; }
       .dsh-ds-comment-text { font-size: 11px; line-height: 1.45; word-break: break-word; }
       .dsh-ds-comment-target { margin-top: 2px; color: var(--ds-muted); font-size: 10px; }
+      .dsh-ds-weight-row { display: flex; align-items: center; gap: 8px; }
+      .dsh-ds-range { flex: 1; min-width: 0; accent-color: var(--ds-accent); height: 22px; }
+      .dsh-ds-weight-value {
+        flex: none; min-width: 28px; text-align: right; font-size: 11px; font-weight: 500;
+        font-variant-numeric: tabular-nums;
+      }
       .dsh-ds-about-links { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
       .dsh-ds-about-link {
         display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px;
@@ -3234,7 +3311,7 @@ window.__ModuleLoader__.load({
         className: `dsh-ds-layer${selected ? ' selected' : ''}`,
         style: { paddingLeft: 4 + depth * 11 },
         onClick: (event) => {
-          if (event.shiftKey) store.toggleSelection(node.id)
+          if (event.shiftKey || event.ctrlKey || event.metaKey) store.toggleSelection(node.id)
           else store.setSelection([node.id])
         },
         onDoubleClick: () => store.patch({ renamingId: node.id }),
@@ -3453,38 +3530,15 @@ window.__ModuleLoader__.load({
       const update = (patch) => store.mutateNode(node.id, patch)
       const fileRef = useRef(null)
       const [customFont, setCustomFont] = useState(node.fontFamily || '')
-      const [systemFonts, setSystemFonts] = useState([])
-      const [readingFonts, setReadingFonts] = useState(false)
+      const fontRegistry = useSystemFonts()
+      const systemFonts = fontRegistry.families
+      const readingFonts = fontRegistry.status === 'loading'
       useEffect(() => { setCustomFont(node.fontFamily || '') }, [node.id, node.fontFamily])
       const opacity = Math.round((node.opacity ?? 1) * 100)
       const isCustomFont = Boolean(node.fontFamily) && !FONT_OPTIONS.some(([value]) => value === node.fontFamily)
-      const readSystemFontsOnce = () => {
-        if (systemFonts.length || readingFonts) return
-        readSystemFonts(true)
-      }
       const commitFont = () => {
         const next = fontStack(customFont)
         if (next !== (node.fontFamily || '')) update({ fontFamily: next })
-      }
-      const readSystemFonts = async (silent = false) => {
-        if (typeof window.queryLocalFonts !== 'function') {
-          if (!silent) store.toast(t('fontReadUnsupported'), 'warn')
-          return
-        }
-        setReadingFonts(true)
-        try {
-          const fonts = await window.queryLocalFonts()
-          const families = [...new Set(fonts.map((font) => font.family).filter(Boolean))]
-            .sort((left, right) => String(left).localeCompare(String(right), 'zh'))
-          setSystemFonts(families)
-          if (!silent) {
-            store.toast(families.length ? t('fontReadDone', { n: families.length }) : t('fontReadEmpty'), families.length ? 'ok' : 'warn')
-          }
-        } catch (error) {
-          if (!silent) store.toast(`${t('fontReadFailed')}: ${error.message}`, 'error')
-        } finally {
-          setReadingFonts(false)
-        }
       }
       const onImage = (event) => {
         const file = event.target.files && event.target.files[0]
@@ -3537,11 +3591,19 @@ window.__ModuleLoader__.load({
             h('select', {
               className: 'dsh-ds-input',
               value: node.fontFamily || '',
-              onFocus: readSystemFontsOnce,
-              onMouseDown: readSystemFontsOnce,
               onChange: (event) => {
-                setCustomFont(event.target.value)
-                update({ fontFamily: event.target.value })
+                const value = event.target.value
+                if (value === '__custom__') {
+                  const typed = window.prompt(t('fontInputHint'), customFont || '')
+                  if (typed && typed.trim()) {
+                    const next = fontStack(typed.trim())
+                    setCustomFont(next)
+                    update({ fontFamily: next })
+                  }
+                  return
+                }
+                setCustomFont(value)
+                update({ fontFamily: value })
               },
             },
               FONT_OPTIONS.map(([value, label]) => h('option', { key: value || 'default', value }, label)),
@@ -3550,18 +3612,7 @@ window.__ModuleLoader__.load({
                   ...systemFonts.map((family) => h('option', { key: family, value: fontStack(family) }, family)))
                 : null,
               isCustomFont ? h('option', { value: node.fontFamily }, '自定义 / Custom') : null,
-            ),
-            h('div', { className: 'dsh-ds-field', style: { marginTop: 6 } },
-              h('input', {
-                className: 'dsh-ds-input', value: customFont,
-                placeholder: readingFonts ? t('readingFonts') : t('fontInputHint'),
-                onChange: (event) => setCustomFont(event.target.value),
-                onBlur: commitFont,
-                onKeyDown: (event) => {
-                  event.stopPropagation()
-                  if (event.key === 'Enter') event.currentTarget.blur()
-                },
-              }),
+              h('option', { value: '__custom__' }, readingFonts ? t('readingFonts') : t('fontCustomOption')),
             ),
           ),
           h('div', { className: 'dsh-ds-grid2', style: { marginTop: 6 } },
@@ -3570,10 +3621,24 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dsh-ds-field', style: { marginTop: 6 } },
             h('span', null, t('fontWeight')),
-            h('select', {
-              className: 'dsh-ds-input', value: String(node.fontWeight || 400),
-              onChange: (event) => update({ fontWeight: Number(event.target.value) }),
-            }, [300, 400, 500, 600, 700, 800].map((weight) => h('option', { key: weight, value: String(weight) }, String(weight)))),
+            (() => {
+              const weights = weightsForFamily(node.fontFamily)
+              if (weights && weights.length > 1) {
+                return h('select', {
+                  className: 'dsh-ds-input', value: String(node.fontWeight || 400),
+                  onChange: (event) => update({ fontWeight: Number(event.target.value) }),
+                }, ...weights.map((weight) => h('option', { key: weight, value: String(weight) }, String(weight))))
+              }
+              return h('div', { className: 'dsh-ds-weight-row' },
+                h('input', {
+                  type: 'range', min: 100, max: 900, step: 1,
+                  value: Number(node.fontWeight) || 400,
+                  className: 'dsh-ds-range',
+                  onChange: (event) => update({ fontWeight: Number(event.target.value) }),
+                }),
+                h('b', { className: 'dsh-ds-weight-value' }, String(Number(node.fontWeight) || 400)),
+              )
+            })(),
           ),
           h('div', { className: 'dsh-ds-field', style: { marginTop: 6 } },
             h('span', null, t('align')),
@@ -3596,7 +3661,18 @@ window.__ModuleLoader__.load({
         (node.type === 'rect' || node.type === 'ellipse' || node.type === 'frame') ? h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-section-title' }, t('fill')),
           h(ColorField, { label: t('fill'), value: node.fill, onCommit: (value) => update({ fill: value }) }),
-          node.type !== 'ellipse' ? h(NumField, { label: t('radius'), value: node.radius || 0, onCommit: (v) => update({ radius: clamp(v, 0, 400) }) }) : null,
+          node.type !== 'ellipse' ? h('div', { className: 'dsh-ds-field', style: { marginTop: 6 } },
+            h('span', null, t('radius')),
+            h('div', { className: 'dsh-ds-weight-row' },
+              h('input', {
+                type: 'range', min: 0, max: 200, step: 1,
+                value: clamp(Number(node.radius) || 0, 0, 200),
+                className: 'dsh-ds-range',
+                onChange: (event) => update({ radius: Number(event.target.value) }),
+              }),
+              h('b', { className: 'dsh-ds-weight-value' }, String(Math.round(Number(node.radius) || 0))),
+            ),
+          ) : null,
           node.type !== 'frame' ? h('div', { style: { marginTop: 6 } },
             h(ColorField, { label: t('stroke'), value: node.stroke, onCommit: (value) => update({ stroke: value }) }),
             h(NumField, { label: '粗细', value: node.strokeWidth || 1, onCommit: (v) => update({ strokeWidth: clamp(v, 0, 40) }) }),
@@ -3661,11 +3737,22 @@ window.__ModuleLoader__.load({
     }
 
     function MultiInspector({ store, state, t }) {
+      const nodes = state.selection
+        .map((id) => findNode(state.doc.nodes, id))
+        .filter(Boolean)
+        .map((found) => found.node)
+      const texts = nodes.filter((node) => node.type === 'text')
+      const shapes = nodes.filter((node) => node.type === 'rect' || node.type === 'frame')
+      const radii = shapes.map((node) => Math.round(Number(node.radius) || 0))
+      const radiusValue = radii.length && radii.every((value) => value === radii[0]) ? radii[0] : null
+      const fontFamilies = texts.map((node) => node.fontFamily || '')
+      const fontValue = fontFamilies.length && fontFamilies.every((value) => value === fontFamilies[0]) ? fontFamilies[0] : ''
+      const fonts = useSystemFonts()
       return h('div', { className: 'dsh-ds-inspector' },
         h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-section-title' }, t('selection')),
           h('div', { className: 'dsh-ds-doc-title' }, `${state.selection.length} 个图层`),
-          h('div', { className: 'dsh-ds-muted', style: { marginTop: 4 } }, '拖动可一起移动；Shift 点击可增减选择。'),
+          h('div', { className: 'dsh-ds-muted', style: { marginTop: 4 } }, '拖动可一起移动；Shift / Ctrl 点击可增减选择。'),
         ),
         h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-section-title' }, '对齐'),
@@ -3677,6 +3764,48 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'dsh-ds-btn', onClick: () => store.alignSelection('middle') }, t('alignMiddle')),
             h('button', { type: 'button', className: 'dsh-ds-btn', onClick: () => store.alignSelection('bottom') }, t('alignBottom')),
           ),
+        ),
+        h('div', { className: 'dsh-ds-section' },
+          texts.length
+            ? h('div', { className: 'dsh-ds-field', style: { marginBottom: 6 } },
+              h('span', null, `${t('fontFamily')}（${texts.length} 个文本）`),
+              h('select', {
+                className: 'dsh-ds-input',
+                value: fontValue,
+                onChange: (event) => {
+                  const value = event.target.value
+                  if (value === '__custom__') {
+                    const typed = window.prompt(t('fontInputHint'), '')
+                    if (!typed || !typed.trim()) return
+                    store.updateSelection({ fontFamily: fontStack(typed.trim()) })
+                    return
+                  }
+                  store.updateSelection({ fontFamily: value })
+                },
+              },
+                FONT_OPTIONS.map(([value, label]) => h('option', { key: value || 'default', value }, label)),
+                fonts.families.length
+                  ? h('optgroup', { label: t('systemFonts') },
+                    ...fonts.families.map((family) => h('option', { key: family, value: fontStack(family) }, family)))
+                  : null,
+                h('option', { value: '__custom__' }, t('fontCustomOption')),
+              ),
+            )
+            : null,
+          shapes.length
+            ? h('div', { className: 'dsh-ds-field' },
+              h('span', null, `${t('radius')}（${shapes.length} ${t('shapeCount')}）`),
+              h('div', { className: 'dsh-ds-weight-row' },
+                h('input', {
+                  type: 'range', min: 0, max: 200, step: 1,
+                  value: radiusValue === null ? 12 : radiusValue,
+                  className: 'dsh-ds-range',
+                  onChange: (event) => store.updateSelection({ radius: Number(event.target.value) }),
+                }),
+                h('b', { className: 'dsh-ds-weight-value' }, String(radiusValue === null ? 12 : radiusValue)),
+              ),
+            )
+            : null,
         ),
         h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-actions' },
