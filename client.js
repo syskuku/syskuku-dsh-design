@@ -1633,7 +1633,7 @@ window.__ModuleLoader__.load({
       }
 
       beginNodeDrag(event, node) {
-        if (this.state.tool !== 'select' || node.locked) return
+        if (this.state.tool !== 'select') return
         event.stopPropagation()
         event.preventDefault()
         let selection = this.state.selection
@@ -1643,6 +1643,7 @@ window.__ModuleLoader__.load({
           selection = [node.id]
         }
         this.patch({ selection, editingId: null })
+        if (node.locked) return
         const origins = selection.map((id) => {
           const found = findNode(this.state.doc.nodes, id)
           return found ? { id, x: found.node.x, y: found.node.y } : null
@@ -2308,6 +2309,23 @@ window.__ModuleLoader__.load({
       .dsh-ds-handle.e, .dsh-ds-handle.w { cursor: ew-resize; }
       .dsh-ds-guide { position: absolute; background: var(--ds-accent); pointer-events: none; opacity: .9; }
       .dsh-ds-hover { position: absolute; pointer-events: none; border: 1px solid color-mix(in srgb, var(--ds-accent) 65%, transparent); }
+      .dsh-ds-selection-bar {
+        position: absolute; display: flex; align-items: center; gap: 2px;
+        padding: 3px; border: 1px solid var(--ds-line); border-radius: 8px;
+        background: var(--ds-panel); box-shadow: 0 6px 18px rgba(15,23,42,.16);
+        pointer-events: auto; white-space: nowrap;
+      }
+      .dsh-ds-selection-bar-btn {
+        width: 26px; height: 26px; padding: 0; flex: none;
+        display: inline-flex; align-items: center; justify-content: center;
+        border: 0; border-radius: 6px; background: transparent; color: var(--ds-text); cursor: pointer;
+      }
+      .dsh-ds-selection-bar-btn:hover { background: var(--ds-panel-2); color: var(--ds-accent); }
+      .dsh-ds-selection-bar-btn.danger:hover { color: var(--ds-danger); }
+      .dsh-ds-selection-bar-name {
+        max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+        padding: 0 6px 0 4px; color: var(--ds-muted); font-size: 10px;
+      }
       .dsh-ds-empty {
         position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
         padding: 16px; pointer-events: none;
@@ -2514,6 +2532,7 @@ window.__ModuleLoader__.load({
       brief: [{ tag: 'rect', x: 5, y: 4, width: 14, height: 16, rx: 2 }, { d: 'M8 8h8M8 12h8M8 16h5' }],
       refresh: [{ d: 'M20 12a8 8 0 1 1-2.3-5.6' }, { d: 'M20 4v5h-5' }],
       group: [{ tag: 'rect', x: 4, y: 4, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 13, y: 13, width: 7, height: 7, rx: 1.5 }, { d: 'M11 11h2v2h-2z' }],
+      ungroup: [{ tag: 'rect', x: 3, y: 3, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 14, y: 3, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 3, y: 14, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 14, y: 14, width: 7, height: 7, rx: 1.5 }],
       textAlignLeft: [{ d: 'M4 6h16M4 10h10M4 14h16M4 18h8' }],
       textAlignCenter: [{ d: 'M4 6h16M7 10h10M4 14h16M8 18h8' }],
       textAlignRight: [{ d: 'M4 6h16M10 10h10M4 14h16M12 18h8' }],
@@ -2631,8 +2650,8 @@ window.__ModuleLoader__.load({
         position: 'absolute', left: node.x, top: node.y, width: node.w, height: node.h,
         opacity: node.opacity ?? 1,
         transform: node.rotation ? `rotate(${node.rotation}deg)` : undefined,
-        pointerEvents: node.locked ? 'none' : 'auto',
-        cursor: state.tool === 'select' ? (node.type === 'text' ? 'text' : 'default') : 'crosshair',
+        pointerEvents: 'auto',
+        cursor: state.tool === 'select' ? (node.locked ? 'not-allowed' : node.type === 'text' ? 'text' : 'default') : 'crosshair',
       }
       if (node.type === 'frame') {
         Object.assign(style, {
@@ -2721,11 +2740,34 @@ window.__ModuleLoader__.load({
       ]
       const single = selection.length === 1
       const selectedNode = single ? findNode(state.doc.nodes, selection[0]) : undefined
+      const lockedCount = selection.filter((id) => {
+        const found = findNode(state.doc.nodes, id)
+        return found && found.node.locked
+      }).length
+      const allLocked = lockedCount === selection.length && selection.length > 0
+      const isGroup = single && selectedNode && selectedNode.node.type === 'group'
       const visibleHandles = selectedNode && selectedNode.node.type === 'group'
         ? []
         : selectedNode && selectedNode.node.autoHeight
           ? handles.filter(([dir]) => dir === 'e' || dir === 'w')
           : handles
+      const toolbarY = top - 8 / zoom
+      const barButtons = [
+        {
+          id: 'lock',
+          icon: allLocked ? 'lock' : 'unlock',
+          title: allLocked ? '解锁' : '锁定',
+          onClick: () => store.toggleLockSelection(),
+        },
+        selection.length > 1
+          ? { id: 'group', icon: 'group', title: '组合', onClick: () => store.groupSelection() }
+          : null,
+        isGroup
+          ? { id: 'ungroup', icon: 'ungroup', title: '取消组合', onClick: () => store.ungroupSelection() }
+          : null,
+        { id: 'duplicate', icon: 'duplicate', title: '复制', onClick: () => store.duplicateSelection() },
+        { id: 'remove', icon: 'trash', title: '删除', danger: true, onClick: () => store.deleteSelection() },
+      ].filter(Boolean)
       return h(React.Fragment, null,
         h('div', {
           className: 'dsh-ds-sel',
@@ -2744,9 +2786,27 @@ window.__ModuleLoader__.load({
           onPointerDown: (event) => store.beginResize(event, dir, selection[0]),
         })) : null,
         h('div', {
-          className: 'dsh-ds-hover',
-          style: { left, top: top - 18 / zoom, border: 'none', color: 'var(--ds-muted)', fontSize: 10 / zoom, whiteSpace: 'nowrap' },
-        }, single ? null : `${selection.length} 个图层`),
+          className: 'dsh-ds-selection-bar',
+          style: {
+            left,
+            top: toolbarY,
+            transform: `scale(${1 / zoom})`,
+            transformOrigin: 'left bottom',
+          },
+          onPointerDown: (event) => event.stopPropagation(),
+        },
+          ...barButtons.map((button) => h('button', {
+            key: button.id,
+            type: 'button',
+            className: `dsh-ds-selection-bar-btn${button.danger ? ' danger' : ''}`,
+            title: button.title,
+            'aria-label': button.title,
+            onClick: button.onClick,
+          }, h(Icon, { name: button.icon, size: 14 }))),
+          h('span', { className: 'dsh-ds-selection-bar-name' },
+            single ? (selectedNode ? selectedNode.node.name : '') : `${selection.length} 个图层`),
+        ),
+        null,
       )
     }
 
