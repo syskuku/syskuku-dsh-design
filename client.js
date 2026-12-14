@@ -56,10 +56,18 @@ window.__ModuleLoader__.load({
       updateAvailable: '发现新版本',
       updateCheckFail: '检查更新失败',
       updateTitle: '发现新版本',
-      updateNow: '打开 GitHub',
+      updateNow: '复制安装命令',
+      updateCopied: '已复制',
       updateLater: '稍后',
       updateCurrent: '当前 v{from} → 最新 v{to}',
       updateNotes: '更新说明',
+      updateHowTo: '打开终端（cmd / PowerShell），执行这条命令更新，全平台通用：',
+      updateRestart: '安装完成后，请手动重启 DeepSeek Harness，新版本才会生效。',
+      updateMissingTitle: '如果提示找不到 git 或 pnpm：',
+      updateMissingPnpm: '没有 pnpm → 先安装 Node.js（自带 npm），再执行 npm install -g pnpm',
+      updateMissingGit: '没有 git → 到 https://git-scm.com/downloads 下载安装 Git，重开终端后再试',
+      updateGitMissing: '或者直接把上面的命令交给 DeepSeek Harness，让它帮你安装。',
+      updateCmdPreparing: '正在获取最新版本…',
       exportJson: '下载 JSON',
       exportSvg: '下载 SVG',
       exportPng: '下载 PNG',
@@ -236,10 +244,18 @@ window.__ModuleLoader__.load({
       updateAvailable: 'New version available',
       updateCheckFail: 'Could not check for updates',
       updateTitle: 'Update available',
-      updateNow: 'Open GitHub',
+      updateNow: 'Copy install command',
+      updateCopied: 'Copied',
       updateLater: 'Later',
       updateCurrent: 'Current v{from} → latest v{to}',
       updateNotes: 'Release notes',
+      updateHowTo: 'Open a terminal (cmd / PowerShell) and run this command to update. It works on every platform:',
+      updateRestart: 'After it finishes, manually restart DeepSeek Harness so the new version takes effect.',
+      updateMissingTitle: 'If git or pnpm is not found:',
+      updateMissingPnpm: 'No pnpm -> install Node.js (which includes npm), then run npm install -g pnpm',
+      updateMissingGit: 'No git -> install Git from https://git-scm.com/downloads, reopen the terminal, then try again',
+      updateGitMissing: 'Or hand the command above to DeepSeek Harness and let it install for you.',
+      updateCmdPreparing: 'Fetching the latest version…',
       exportJson: 'Download JSON',
       exportSvg: 'Download SVG',
       exportPng: 'Download PNG',
@@ -2309,7 +2325,10 @@ window.__ModuleLoader__.load({
           this.patch({ checkingUpdate: false, pluginVersion: data && data.current ? data.current : this.state.pluginVersion })
           if (!data || data.ok === false) return null
           if (data.hasUpdate && data.latest && data.latest !== this.dismissedUpdate) {
-            this.patch({ updateInfo: data })
+            this.patch({ updateInfo: {
+              ...data,
+              installCommand: data.installCommand || 'pnpm add github:syskuku/syskuku-dsh-design',
+            } })
           }
           return data
         } catch (error) {
@@ -2588,6 +2607,25 @@ window.__ModuleLoader__.load({
         border: 1px solid color-mix(in srgb, var(--ds-accent) 35%, var(--ds-line));
         border-radius: 8px; background: color-mix(in srgb, var(--ds-accent) 8%, transparent);
         color: var(--ds-text); font-size: 11px; line-height: 1.5;
+      }
+      .dsh-ds-update-howto { font-size: 12px; color: var(--ds-text); margin-top: 4px; }
+      .dsh-ds-update-cmd {
+        margin: 0; padding: 10px 12px; border: 1px solid var(--ds-line); border-radius: 8px;
+        background: var(--ds-bg); color: var(--ds-text);
+        font: 12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+        overflow-x: auto; white-space: pre; user-select: all;
+      }
+      .dsh-ds-update-note {
+        padding: 7px 9px; border-radius: 8px; font-size: 11px; line-height: 1.5;
+        color: var(--ds-text);
+        border: 1px solid color-mix(in srgb, var(--ds-accent) 35%, var(--ds-line));
+        background: color-mix(in srgb, var(--ds-accent) 8%, transparent);
+      }
+      .dsh-ds-update-hint { font-size: 11px; line-height: 1.5; color: var(--ds-muted); }
+      .dsh-ds-update-missing-title { margin-top: 4px; font-size: 11px; font-weight: 600; color: var(--ds-text); }
+      .dsh-ds-update-missing {
+        margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px;
+        font-size: 11px; line-height: 1.5; color: var(--ds-muted);
       }
       .dsh-ds-empty {
         position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -4015,8 +4053,8 @@ window.__ModuleLoader__.load({
     }
 
     const ABOUT_LINKS = [
-      { id: 'home', label: 'aboutHome', href: 'https://github.com/syskuku/dsh-design-studio', icon: 'frame' },
-      { id: 'repo', label: 'aboutRepo', href: 'https://github.com/syskuku/dsh-design-studio', icon: 'duplicate' },
+      { id: 'home', label: 'aboutHome', href: 'https://github.com/syskuku/syskuku-dsh-design', icon: 'frame' },
+      { id: 'repo', label: 'aboutRepo', href: 'https://github.com/syskuku/syskuku-dsh-design', icon: 'duplicate' },
       { id: 'site', label: 'aboutSite', href: 'https://www.imikufans.com', icon: 'image' },
       { id: 'bili', label: 'aboutBili', href: 'https://space.bilibili.com/473348127', icon: 'comment' },
     ]
@@ -4066,7 +4104,7 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dsh-ds-modal-foot' },
             h('a', {
-              className: 'dsh-ds-btn primary', href: 'https://github.com/syskuku/dsh-design-studio',
+              className: 'dsh-ds-btn primary', href: 'https://github.com/syskuku/syskuku-dsh-design',
               target: '_blank', rel: 'noreferrer noopener', style: { textDecoration: 'none' },
             }, '★ Star'),
             h('span', { className: 'dsh-ds-spacer' }),
@@ -4078,8 +4116,27 @@ window.__ModuleLoader__.load({
 
     function UpdateDialog({ store, state, t }) {
       const info = state.updateInfo
+      const [copied, setCopied] = useState(false)
       if (!info) return null
       const close = () => store.dismissUpdate()
+      const command = info.installCommand || 'pnpm add github:syskuku/syskuku-dsh-design'
+      const copy = () => {
+        const done = () => {
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1600)
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(command).then(done, done)
+          return
+        }
+        const area = document.createElement('textarea')
+        area.value = command
+        document.body.appendChild(area)
+        area.select()
+        try { document.execCommand('copy') } catch { /* ignore */ }
+        area.remove()
+        done()
+      }
       return h('div', {
         className: 'dsh-ds-modal-backdrop',
         onPointerDown: (event) => { if (event.target === event.currentTarget) close() },
@@ -4093,6 +4150,15 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dsh-ds-modal-body' },
             h('div', { className: 'dsh-ds-muted', style: { fontSize: 12 } }, t('updateCurrent', { from: info.current, to: info.latest })),
+            h('div', { className: 'dsh-ds-update-howto' }, t('updateHowTo')),
+            h('pre', { className: 'dsh-ds-update-cmd' }, h('code', null, command)),
+            h('div', { className: 'dsh-ds-update-note' }, t('updateRestart')),
+            h('div', { className: 'dsh-ds-update-missing-title' }, t('updateMissingTitle')),
+            h('ul', { className: 'dsh-ds-update-missing' },
+              h('li', null, t('updateMissingPnpm')),
+              h('li', null, t('updateMissingGit')),
+              h('li', null, t('updateGitMissing')),
+            ),
             info.notes ? h(React.Fragment, null,
               h('div', { className: 'dsh-ds-section-title', style: { margin: '4px 0 0' } }, t('updateNotes')),
               h('pre', { className: 'dsh-ds-brief-preview' }, info.notes),
@@ -4101,11 +4167,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-ds-modal-foot' },
             h('button', {
               type: 'button', className: 'dsh-ds-btn primary',
-              onClick: () => {
-                if (info.url) window.open(info.url, '_blank', 'noopener')
-                close()
-              },
-            }, t('updateNow')),
+              onClick: copy,
+            }, copied ? t('updateCopied') : t('updateNow')),
             h('span', { className: 'dsh-ds-spacer' }),
             h('button', { type: 'button', className: 'dsh-ds-btn', onClick: close }, t('updateLater')),
           ),

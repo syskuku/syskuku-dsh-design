@@ -1,4 +1,12 @@
-# UI 设计器
+# UI 设计器（syskuku-dsh-design）
+
+## 安装
+
+```
+pnpm add github:syskuku/syskuku-dsh-design
+```
+
+安装完成后请手动重启 DeepSeek Harness。若提示缺少 git：安装 Git（https://git-scm.com/downloads）；若提示缺少 pnpm：安装 Node.js 后执行 `npm install -g pnpm`。也可以直接把这条命令交给 DeepSeek Harness 安装。
 
 在 DSH 右侧栏里放一块类 Figma 的画布：直接画界面、拖拽修改，并把选中的图层和问题交给当前会话的 AI。
 

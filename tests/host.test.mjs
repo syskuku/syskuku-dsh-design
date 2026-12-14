@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
-import { apply, compareVersions } from '../index.js'
+import { apply, compareVersions, GITHUB_REPOSITORY, INSTALL_COMMAND } from '../index.js'
 
 function makeContext(cwd) {
   const captured = { routes: [], tools: [] }
@@ -156,4 +156,33 @@ test('version comparison handles releases and prereleases', () => {
   assert.equal(compareVersions('v0.1.6', '0.1.5'), 1)
   assert.equal(compareVersions('0.1.5', '0.1.5-rc.1'), 1)
   assert.equal(compareVersions('0.1.5-rc.1', '0.1.5'), -1)
+})
+
+test('update metadata points at the renamed repository and one install command', async () => {
+  assert.equal(GITHUB_REPOSITORY, 'syskuku/syskuku-dsh-design')
+  assert.equal(INSTALL_COMMAND, 'pnpm add github:syskuku/syskuku-dsh-design')
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-host-'))
+  const realFetch = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (url) => {
+    seen.push(String(url))
+    return {
+      ok: true,
+      json: async () => ({ tag_name: 'v99.0.0', html_url: 'https://example.invalid/r', body: 'notes' }),
+    }
+  }
+  try {
+    const cwd = path.join(root, 'workspace')
+    const { ctx, captured } = makeContext(cwd)
+    apply(ctx, { dataDir: root })
+    const state = await call(captured.routes[0], 'GET', '/dsh-designer/update')
+    assert.equal(seen[0], 'https://api.github.com/repos/syskuku/syskuku-dsh-design/releases/latest')
+    assert.equal(state.body.ok, true)
+    assert.equal(state.body.hasUpdate, true)
+    assert.equal(state.body.installCommand, 'pnpm add github:syskuku/syskuku-dsh-design')
+    assert.equal(state.body.restartRequired, true)
+  } finally {
+    globalThis.fetch = realFetch
+    await rm(root, { recursive: true, force: true })
+  }
 })

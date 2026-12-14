@@ -28,6 +28,9 @@ export const inject = ['webServer', 'tools', 'agents', 'workingDirectory']
 const ROUTE = '/dsh-designer'
 const PLUGIN_NAME = 'dsh-design-studio'
 const MAX_BODY_BYTES = 24 * 1024 * 1024
+/** Canonical GitHub repository and the one install command every update points at. */
+export const GITHUB_REPOSITORY = 'syskuku/syskuku-dsh-design'
+export const INSTALL_COMMAND = `pnpm add github:${GITHUB_REPOSITORY}`
 const require = createRequire(import.meta.url)
 const PLUGIN_VERSION = require('./package.json').version
 
@@ -293,7 +296,7 @@ export function apply(ctx, config = {}) {
   const maxDocBytes = Number.isFinite(config.maxDocBytes) && config.maxDocBytes > 0 ? config.maxDocBytes : undefined
   const repository = typeof config.repository === 'string' && /^[^/]+\/[^/]+$/.test(config.repository.trim())
     ? config.repository.trim()
-    : 'syskuku/dsh-design-studio'
+    : GITHUB_REPOSITORY
   const store = new DocStore({ root: dataDir, maxBytes: maxDocBytes })
   const streams = new Set()
   const broadcast = (cwd, doc, origin) => {
@@ -344,12 +347,15 @@ export function apply(ctx, config = {}) {
               hasUpdate: compareVersions(latest, PLUGIN_VERSION) > 0,
               url: typeof release.html_url === 'string' ? release.html_url : '',
               notes: typeof release.body === 'string' ? release.body.slice(0, 2000) : '',
+              installCommand: INSTALL_COMMAND,
+              restartRequired: true,
             })
           } catch (error) {
             sendJson(res, 200, {
               ok: false,
               current: PLUGIN_VERSION,
               error: error instanceof Error ? error.message : String(error),
+              installCommand: INSTALL_COMMAND,
             })
           }
           return
