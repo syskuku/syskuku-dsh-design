@@ -94,6 +94,7 @@ window.__ModuleLoader__.load({
       groupNeedTwo: '至少选中两个图层才能组合',
       groupSameLevel: '只能组合同一层级的图层',
       addPage: '新建页面',
+      renamePage: '重命名页面',
       pageDeleteConfirm: '删除这个页面？',
       pageKeepOne: '至少保留一个页面',
       lockSelection: '锁定',
@@ -302,6 +303,7 @@ window.__ModuleLoader__.load({
       groupNeedTwo: 'Select at least two layers to group',
       groupSameLevel: 'Only layers at the same level can be grouped',
       addPage: 'New page',
+      renamePage: 'Rename page',
       pageDeleteConfirm: 'Delete this page?',
       pageKeepOne: 'At least one page is required',
       lockSelection: 'Lock',
@@ -2831,7 +2833,7 @@ window.__ModuleLoader__.load({
       .dsh-ds-divider { width: 1px; height: 18px; background: var(--ds-line); margin: 0 3px; flex: none; }
       .dsh-ds-pages {
         position: relative; display: flex; align-items: center; gap: 2px; padding: 0;
-        overflow-x: auto; overflow-y: hidden; flex: 0 1 auto; max-width: 46%;
+        overflow-x: auto; overflow-y: hidden; flex: 1 1 0; min-width: 0;
         scrollbar-width: none;
       }
       .dsh-ds-pages::-webkit-scrollbar { display: none; }
@@ -2860,8 +2862,12 @@ window.__ModuleLoader__.load({
       }
       .dsh-ds-pagemenu button:hover { background: var(--ds-panel-2); }
       .dsh-ds-pagemenu button.on { color: var(--ds-accent); }
+      .dsh-ds-pagemenu-row { display: flex; align-items: center; gap: 2px; }
+      .dsh-ds-pagemenu .dsh-ds-pagemenu-name { flex: 1; min-width: 0; justify-content: flex-start; }
+      .dsh-ds-pagemenu .dsh-ds-mini { width: 22px; height: 22px; flex: none; padding: 0; }
+      .dsh-ds-pagemenu .dsh-ds-input { width: 110px; flex: 1; min-width: 0; height: 24px; }
       .dsh-ds-page {
-        display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px;
+        display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 11px;
         border: 1px solid transparent; border-radius: 6px; color: var(--ds-muted);
         cursor: default; white-space: nowrap; flex: none; user-select: none;
       }
@@ -3417,6 +3423,7 @@ window.__ModuleLoader__.load({
         { d: 'M4 6h16M4 11h16M4 16h9' },
         { d: 'M17 14v7M14 18l3 3 3-3' },
       ],
+      edit: [{ d: 'M4 20h4L19 9l-4-4L4 16v4Z' }, { d: 'm13.5 6.5 4 4' }],
     }
 
     function Icon({ name, size = 16 }) {
@@ -3452,6 +3459,7 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState('')
       const [compact, setCompact] = useState(false)
       const [menuOpen, setMenuOpen] = useState(false)
+      const rootRef = useRef(null)
       const measureRef = useRef(null)
       const pages = state.doc && Array.isArray(state.doc.pages) && state.doc.pages.length
         ? state.doc.pages
@@ -3460,19 +3468,39 @@ window.__ModuleLoader__.load({
       const activePage = pages.find((page) => page.id === activeId) || pages[0]
       const signature = pages.map((page) => `${page.id}:${page.name}`).join('|')
       useEffect(() => {
+        const root = rootRef.current
         const el = measureRef.current
-        if (!el) return
-        const check = () => setCompact(el.scrollWidth > 232)
+        if (!root || !el) return
+        const check = () => setCompact(el.scrollWidth > root.clientWidth - 2)
         check()
         const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : null
-        if (observer) observer.observe(el)
+        if (observer) {
+          observer.observe(root)
+          observer.observe(el)
+        }
         return () => { if (observer) observer.disconnect() }
       }, [signature])
-      return h('div', { className: `dsh-ds-pages${compact ? ' compact' : ''}` },
+      const renameInput = (page) => h('input', {
+        key: page.id, className: 'dsh-ds-input', value: draft,
+        style: { width: 110, height: 24 }, autoFocus: true,
+        onChange: (event) => setDraft(event.target.value),
+        onBlur: () => {
+          if (draft.trim()) store.renamePage(page.id, draft)
+          setRenaming('')
+        },
+        onKeyDown: (event) => {
+          event.stopPropagation()
+          if (event.key === 'Enter') event.currentTarget.blur()
+          if (event.key === 'Escape') setRenaming('')
+        },
+      })
+      return h('div', { ref: rootRef, className: `dsh-ds-pages${compact ? ' compact' : ''}` },
         h('div', { className: 'dsh-ds-pages-measure', ref: measureRef, 'aria-hidden': true },
           ...pages.map((page) => h('span', { key: page.id, className: `dsh-ds-page${page.id === activeId ? ' active' : ''}` },
             h('span', { className: 'dsh-ds-page-name' }, page.name),
-            h('span', { className: 'dsh-ds-page-close' }, h(Icon, { name: 'close', size: 10 })))),
+            page.id === activeId && pages.length > 1
+              ? h('span', { className: 'dsh-ds-page-close' }, h(Icon, { name: 'close', size: 10 }))
+              : null)),
           h('span', { className: 'dsh-ds-page-add' }, h(Icon, { name: 'plus', size: 14 })),
         ),
         compact
@@ -3482,10 +3510,26 @@ window.__ModuleLoader__.load({
               onClick: () => setMenuOpen(!menuOpen),
             }, h('span', { className: 'dsh-ds-page-name' }, activePage.name), h(Icon, { name: 'chevronDown', size: 11 })),
             menuOpen ? h('div', { className: 'dsh-ds-pagemenu' },
-              ...pages.map((page) => h('button', {
-                key: page.id, type: 'button', className: page.id === activeId ? 'on' : '',
-                onClick: () => { store.switchPage(page.id); setMenuOpen(false) },
-              }, page.name)),
+              ...pages.map((page) => h('div', { key: page.id, className: 'dsh-ds-pagemenu-row' },
+                page.id === renaming
+                  ? renameInput(page)
+                  : h('button', {
+                    type: 'button', className: `dsh-ds-pagemenu-name${page.id === activeId ? ' on' : ''}`,
+                    onClick: () => { store.switchPage(page.id); setMenuOpen(false) },
+                  }, page.name),
+                page.id !== renaming
+                  ? h('button', {
+                    type: 'button', className: 'dsh-ds-mini', title: t('renamePage'),
+                    onClick: (event) => { event.stopPropagation(); setRenaming(page.id); setDraft(page.name) },
+                  }, h(Icon, { name: 'edit', size: 11 }))
+                  : null,
+                pages.length > 1
+                  ? h('button', {
+                    type: 'button', className: 'dsh-ds-mini', title: t('remove'),
+                    onClick: (event) => { event.stopPropagation(); store.deletePage(page.id) },
+                  }, h(Icon, { name: 'trash', size: 11 }))
+                  : null,
+              )),
               h('span', { className: 'dsh-ds-zoommenu-divider' }),
               h('button', {
                 type: 'button',
@@ -3495,20 +3539,7 @@ window.__ModuleLoader__.load({
           )
           : h(React.Fragment, null,
         ...pages.map((page) => page.id === renaming
-          ? h('input', {
-            key: page.id, className: 'dsh-ds-input', value: draft,
-            style: { width: 110, height: 24 }, autoFocus: true,
-            onChange: (event) => setDraft(event.target.value),
-            onBlur: () => {
-              if (draft.trim()) store.renamePage(page.id, draft)
-              setRenaming('')
-            },
-            onKeyDown: (event) => {
-              event.stopPropagation()
-              if (event.key === 'Enter') event.currentTarget.blur()
-              if (event.key === 'Escape') setRenaming('')
-            },
-          })
+          ? renameInput(page)
           : h('div', {
             key: page.id,
             className: `dsh-ds-page${page.id === activeId ? ' active' : ''}`,
@@ -3540,7 +3571,6 @@ window.__ModuleLoader__.load({
         h(IconButton, { icon: 'redo', label: t('redo'), disabled: !state.history.future.length, onClick: () => store.redo() }),
         h('span', { className: 'dsh-ds-divider' }),
         state.doc ? h(PageBar, { store, state, t }) : null,
-        h('span', { className: 'dsh-ds-spacer' }),
         h(IconButton, { icon: 'layers', label: t('layers'), active: state.panelOpen && state.panelTab === 'layers', onClick: () => store.togglePanel('layers') }),
         h(IconButton, { icon: 'props', label: t('properties'), active: state.panelOpen && state.panelTab === 'properties', onClick: () => store.togglePanel('properties') }),
         h('div', { className: 'dsh-ds-zoomwrap' },
