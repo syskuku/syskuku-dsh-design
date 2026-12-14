@@ -129,6 +129,7 @@ window.__ModuleLoader__.load({
       selection: '已选',
       noSelection: '未选中图层',
       askPlaceholder: '向AI提要求即可',
+      askAi: 'Ask AI',
       defaultFont: '默认字体',
       defaultFontHint: '新建的文本图层会默认用这个字体；已经存在的文字不受影响。',
       exportBoard: '导出画板',
@@ -335,6 +336,7 @@ window.__ModuleLoader__.load({
       selection: 'Selected',
       noSelection: 'No layer selected',
       askPlaceholder: 'Ask AI to make changes',
+      askAi: 'Ask AI',
       defaultFont: 'Default font',
       defaultFontHint: 'New text layers use this font by default; existing text is unchanged.',
       exportBoard: 'Export artboard',
@@ -1216,7 +1218,7 @@ window.__ModuleLoader__.load({
           viewport: { w: 0, h: 0 },
           canvas: { w: 0, h: 0 },
           wide: false,
-          panelOpen: true,
+          panelOpen: false,
           panelTab: 'properties',
           editingId: null,
           renamingId: null,
@@ -1233,6 +1235,7 @@ window.__ModuleLoader__.load({
           toast: null,
           askDraft: '',
           askSending: false,
+          askOpen: false,
           commentSending: false,
           checkingUpdate: false,
           updateInfo: null,
@@ -1542,6 +1545,11 @@ window.__ModuleLoader__.load({
         try { localStorage.setItem('dsh.designer.defaultFont', value) } catch { /* storage may be unavailable */ }
       }
 
+      togglePanel(tab) {
+        const open = this.state.panelOpen && this.state.panelTab === tab
+        this.patch({ panelOpen: !open, panelTab: tab })
+      }
+
       setSelection(ids) {
         this.patch({ selection: ids })
       }
@@ -1556,39 +1564,12 @@ window.__ModuleLoader__.load({
       }
 
       toggleCommentPick() {
-        const next = !this.state.commentPick
-        this.patch({
-          commentPick: next,
-          commentDraft: null,
-          commentText: '',
-          ...(next ? {} : { commentTarget: null }),
-        })
+        const next = this.state.tool !== 'comment'
+        this.patch({ commentPick: next, commentDraft: null, commentText: '' })
+        this.setTool(next ? 'comment' : 'select')
       }
 
-      /** The comment icon was clicked and a component was picked on the canvas. */
-      pickCommentTarget(nodeId) {
-        const doc = this.state.doc
-        if (!doc) return
-        const id = typeof nodeId === 'string' ? nodeId : (nodeId && nodeId.id)
-        const found = findNode(doc.nodes, id)
-        if (!found) return
-        const box = absoluteOf(doc.nodes, id)
-        const parent = found.parent
-        this.patch({
-          commentPick: false,
-          commentTarget: {
-            nodeId: id,
-            nodeName: found.node.name || id,
-            parentId: parent ? parent.id : '',
-            parentName: parent ? (parent.name || parent.id) : '',
-            x: box ? Math.round(box.x + box.w / 2) : 0,
-            y: box ? Math.round(box.y + box.h / 2) : 0,
-          },
-          selection: [id],
-        })
-      }
-
-      /** Put the current draft (bound to the picked component, if any) at the bottom of the queue. */
+      /** Put the current draft at the bottom of the queue. */
       queueRequest() {
         const doc = this.state.doc
         if (!doc) return
@@ -1597,22 +1578,21 @@ window.__ModuleLoader__.load({
           this.toast(this.t('queueNeedText'), 'warn')
           return
         }
-        const target = this.state.commentTarget || {}
         const comment = {
           id: newId('comment'),
-          nodeId: target.nodeId || '',
-          nodeName: target.nodeName || '',
-          parentId: target.parentId || '',
-          parentName: target.parentName || '',
+          nodeId: '',
+          nodeName: '',
+          parentId: '',
+          parentName: '',
           text,
-          x: target.x || 0,
-          y: target.y || 0,
+          x: 0,
+          y: 0,
           pageId: doc.activePageId,
           createdAt: Date.now(),
           order: (doc.comments || []).length,
         }
         this.commit((d) => { d.comments = [...(d.comments || []), comment] })
-        this.patch({ askDraft: '', commentTarget: null })
+        this.patch({ askDraft: '' })
       }
 
       cancelComment() {
@@ -1955,16 +1935,15 @@ window.__ModuleLoader__.load({
           return
         }
         const margin = 56
-        // Leave room at the top so the floating AI pill and the artboard header row
-        // (frame name + export icon) do not overlap after "fit view".
-        const topClear = 96
-        const availableH = Math.max(80, canvas.h - topClear - 40)
+        // Keep room at the bottom for the floating tool dock (and the AI box above it).
+        const bottomClear = 72
+        const availableH = Math.max(80, canvas.h - margin - bottomClear)
         const zoom = clamp(Math.min((canvas.w - margin * 2) / box.w, availableH / box.h, 1.5), MIN_ZOOM, 3)
         this.patch({
           zoom,
           pan: {
             x: (canvas.w - box.w * zoom) / 2 - box.x * zoom,
-            y: topClear + (availableH - box.h * zoom) / 2 - box.y * zoom,
+            y: margin + (availableH - box.h * zoom) / 2 - box.y * zoom,
           },
         })
       }
@@ -2214,12 +2193,6 @@ window.__ModuleLoader__.load({
       }
 
       beginNodeDrag(event, node) {
-        if (this.state.commentPick) {
-          event.stopPropagation()
-          event.preventDefault()
-          this.pickCommentTarget(node.id)
-          return
-        }
         if (this.state.tool !== 'select') return
         event.stopPropagation()
         event.preventDefault()
@@ -2700,12 +2673,7 @@ window.__ModuleLoader__.load({
       }
 
       async ask() {
-        let prompt = this.state.askDraft.trim()
-        if (this.state.commentTarget && prompt) {
-          // The typed request is bound to a picked component: put it in the queue, then send all.
-          this.queueRequest()
-          prompt = ''
-        }
+        const prompt = this.state.askDraft.trim()
         const comments = this.pageComments()
         if (!prompt && comments.length === 0) {
           this.toast(this.t('sendFirst'), 'warn')
@@ -2735,7 +2703,7 @@ window.__ModuleLoader__.load({
           if (sent.size) {
             this.commit((doc) => { doc.comments = (doc.comments || []).filter((comment) => !sent.has(comment.id)) })
           }
-          this.patch({ askSending: false, askDraft: '', commentTarget: null, commentPick: false })
+          this.patch({ askSending: false, askDraft: '', commentPick: false })
           this.toast(this.t('askQueued'), 'ok')
         } catch (error) {
           this.patch({ askSending: false })
@@ -3152,10 +3120,32 @@ window.__ModuleLoader__.load({
       .dsh-ds-kv b { color: var(--ds-text); font-weight: 500; }
       .dsh-ds-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
       .dsh-ds-askdock {
-        position: absolute; top: 10px; right: 10px; z-index: 26;
-        width: min(340px, calc(100% - 20px)); max-width: 340px;
-        display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+        position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%);
+        z-index: 26; width: min(560px, calc(100% - 24px)); max-width: 560px;
+        display: flex; flex-direction: column; align-items: stretch; gap: 5px;
       }
+      .dsh-ds-dock {
+        position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+        z-index: 25; display: flex; align-items: center; gap: 2px;
+        padding: 4px 6px; border: 1px solid var(--ds-line); border-radius: 18px;
+        background: var(--ds-panel); box-shadow: 0 10px 30px rgba(15,23,42,.16);
+        backdrop-filter: blur(8px); white-space: nowrap;
+      }
+      .dsh-ds-dock-btn {
+        width: 30px; height: 30px; border: 0; border-radius: 9px; background: transparent;
+        display: inline-flex; align-items: center; justify-content: center;
+        color: var(--ds-text); cursor: pointer; flex: none;
+      }
+      .dsh-ds-dock-btn:hover { background: var(--ds-panel-2); }
+      .dsh-ds-dock-btn.on { background: color-mix(in srgb, var(--ds-accent) 16%, transparent); color: var(--ds-accent); }
+      .dsh-ds-dock-divider { width: 1px; height: 18px; background: var(--ds-line); margin: 0 3px; flex: none; }
+      .dsh-ds-dock-ask {
+        display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px;
+        border: 0; border-radius: 10px; background: transparent; color: var(--ds-text);
+        font-size: 12px; font-weight: 500; cursor: pointer; flex: none;
+      }
+      .dsh-ds-dock-ask:hover { background: var(--ds-panel-2); }
+      .dsh-ds-dock-ask.on { background: color-mix(in srgb, var(--ds-accent) 16%, transparent); color: var(--ds-accent); }
       .dsh-ds-askrow { display: flex; align-items: center; gap: 4px; width: 100%; }
       .dsh-ds-askcomment {
         width: 28px; height: 28px; flex: none; padding: 0; border-radius: 999px;
@@ -3177,9 +3167,9 @@ window.__ModuleLoader__.load({
       .dsh-ds-ask .dsh-ds-queuebtn {
         width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 999px;
         display: inline-flex; align-items: center; justify-content: center;
-        background: transparent; color: var(--ds-muted); cursor: pointer;
+        background: color-mix(in srgb, var(--ds-accent) 14%, transparent); color: var(--ds-accent); cursor: pointer;
       }
-      .dsh-ds-ask .dsh-ds-queuebtn:hover { background: var(--ds-panel-2); color: var(--ds-text); }
+      .dsh-ds-ask .dsh-ds-queuebtn:hover { background: color-mix(in srgb, var(--ds-accent) 24%, transparent); }
       .dsh-ds-askqueue {
         width: 100%; display: flex; flex-direction: column; gap: 4px;
         max-height: 188px; overflow: auto; padding: 5px;
@@ -3309,19 +3299,6 @@ window.__ModuleLoader__.load({
         white-space: pre-wrap; word-break: break-word;
       }
 
-      /* ---- 统一设计语言：按钮、输入框、标签全部用药丸形 ---- */
-      .dsh-ds-btn, .dsh-ds-iconbtn, .dsh-ds-tab, .dsh-ds-zoom, .dsh-ds-page, .dsh-ds-page-add,
-      .dsh-ds-page-close, .dsh-ds-preset, .dsh-ds-send, .dsh-ds-about-link, .dsh-ds-about-star,
-      .dsh-ds-comment-item, .dsh-ds-droproot, .dsh-ds-seg, .dsh-ds-seg button, .dsh-ds-mini,
-      .dsh-ds-selection-bar, .dsh-ds-selection-bar-btn, .dsh-ds-exports, .dsh-ds-exports button,
-      .dsh-ds-layer-caret, .dsh-ds-header, .dsh-ds-swatch, .dsh-ds-comment-draft-actions .dsh-ds-btn {
-        border-radius: 999px;
-      }
-      .dsh-ds-input, .dsh-ds-seg, .dsh-ds-layer, .dsh-ds-toast { border-radius: 999px; }
-      textarea.dsh-ds-input, .dsh-ds-brief-preview, .dsh-ds-update-cmd, .dsh-ds-update-note { border-radius: 16px; }
-      .dsh-ds-modal { border-radius: 22px; }
-      .dsh-ds-modal-head { border-radius: 22px 22px 0 0; }
-      .dsh-ds-exports { padding: 5px; overflow: hidden; }
       .dsh-ds-frame-export { position: absolute; z-index: 13; pointer-events: none; height: 0; }
       .dsh-ds-frame-export-anchor {
         position: absolute; right: 0; bottom: 2px; transform-origin: right bottom;
@@ -3336,11 +3313,11 @@ window.__ModuleLoader__.load({
       }
       .dsh-ds-frame-export-btn:hover { border-color: var(--ds-accent); color: var(--ds-accent); }
       .dsh-ds-frame-export-menu {
-        display: flex; gap: 3px; padding: 4px; border: 1px solid var(--ds-line); border-radius: 999px;
+        display: flex; gap: 3px; padding: 4px; border: 1px solid var(--ds-line); border-radius: 8px;
         background: var(--ds-panel); box-shadow: 0 10px 26px rgba(15,23,42,.22);
       }
       .dsh-ds-frame-export-menu button {
-        height: 20px; padding: 0 7px; border: 0; border-radius: 999px;
+        height: 20px; padding: 0 7px; border: 0; border-radius: 5px;
         background: transparent; color: var(--ds-text); font-size: 10px; cursor: pointer;
       }
       .dsh-ds-frame-export-menu button:hover { background: var(--ds-panel-2); color: var(--ds-accent); }
@@ -3390,6 +3367,14 @@ window.__ModuleLoader__.load({
       valignMiddle: [{ d: 'M4 12h16' }, { d: 'M7 7h10v10H7z' }],
       valignBottom: [{ d: 'M4 20h16' }, { d: 'M7 7h10v9H7z' }],
       close: [{ d: 'M6 6l12 12M18 6 6 18' }],
+      props: [
+        { d: 'M4 7h8M16 7h4M4 12h3M11 12h9M4 17h10M18 17h2' },
+        { tag: 'circle', cx: 14, cy: 7, r: 2 }, { tag: 'circle', cx: 9, cy: 12, r: 2 }, { tag: 'circle', cx: 16, cy: 17, r: 2 },
+      ],
+      queue: [
+        { d: 'M4 6h16M4 11h16M4 16h9' },
+        { d: 'M17 14v7M14 18l3 3 3-3' },
+      ],
     }
 
     function Icon({ name, size = 16 }) {
@@ -3464,32 +3449,48 @@ window.__ModuleLoader__.load({
     }
 
     function Toolbar({ store, state, t }) {
-      const tools = [
-        ['hand', 'hand', 'hand', 'H'],
-        ['select', 'select', 'select', 'V'],
-        ['frame', 'frame', 'frame', 'F'],
-        ['rect', 'rect', 'rect', 'R'],
-        ['ellipse', 'ellipse', 'ellipse', 'O'],
-        ['text', 'text', 'text', 'T'],
-        ['image', 'image', 'image', 'I'],
-      ]
       const saveClass = state.saving ? 'saving' : state.dirty ? 'dirty' : ''
       return h('div', { className: 'dsh-ds-toolbar' },
         h('div', { className: 'dsh-ds-save ' + saveClass, title: state.saving ? t('saving') : state.dirty ? t('unsaved') : t('saved') }),
-        ...tools.map(([id, icon, label, key]) => h(IconButton, {
-          key: id, icon, label: `${t(label)} (${key})`, size: 15,
-          active: state.tool === id,
-          onClick: () => store.setTool(id),
-        })),
-        h('span', { className: 'dsh-ds-divider' }),
         h(IconButton, { icon: 'undo', label: t('undo'), disabled: !state.history.past.length, onClick: () => store.undo() }),
         h(IconButton, { icon: 'redo', label: t('redo'), disabled: !state.history.future.length, onClick: () => store.redo() }),
         h('span', { className: 'dsh-ds-spacer' }),
+        h(IconButton, { icon: 'layers', label: t('layers'), active: state.panelOpen && state.panelTab === 'layers', onClick: () => store.togglePanel('layers') }),
+        h(IconButton, { icon: 'props', label: t('properties'), active: state.panelOpen && state.panelTab === 'properties', onClick: () => store.togglePanel('properties') }),
         h('button', { type: 'button', className: 'dsh-ds-zoom', title: t('zoom'), onClick: () => store.setZoom(1) }, `${Math.round(state.zoom * 100)}%`),
         h(IconButton, { icon: 'fit', label: t('fit'), onClick: () => store.fitView() }),
         h(IconButton, { icon: 'brief', label: t('brief'), active: state.briefOpen, onClick: () => store.patch({ briefOpen: !state.briefOpen }) }),
         h(IconButton, { icon: 'download', label: t('export'), active: state.exportOpen, onClick: () => store.patch({ exportOpen: !state.exportOpen }) }),
         h(IconButton, { icon: 'settings', label: t('settings'), active: state.settingsOpen, onClick: () => store.patch({ settingsOpen: !state.settingsOpen }) }),
+      )
+    }
+
+    function ToolDock({ store, state, t }) {
+      const tools = [
+        ['select', 'select', 'select', 'V'],
+        ['hand', 'hand', 'hand', 'H'],
+        null,
+        ['text', 'text', 'text', 'T'],
+        ['frame', 'frame', 'frame', 'F'],
+        ['rect', 'rect', 'rect', 'R'],
+        ['ellipse', 'ellipse', 'ellipse', 'O'],
+        ['image', 'image', 'image', 'I'],
+      ]
+      return h('div', { className: 'dsh-ds-dock' },
+        ...tools.map((tool, index) => tool === null
+          ? h('span', { key: `div-${index}`, className: 'dsh-ds-dock-divider' })
+          : h('button', {
+            key: tool[0], type: 'button',
+            className: `dsh-ds-dock-btn${state.tool === tool[0] ? ' on' : ''}`,
+            title: `${t(tool[2])} (${tool[3]})`, 'aria-label': `${t(tool[2])} (${tool[3]})`,
+            onClick: () => store.setTool(tool[0]),
+          }, h(Icon, { name: tool[1], size: 16 }))),
+        h('span', { className: 'dsh-ds-dock-divider' }),
+        h('button', {
+          type: 'button', className: `dsh-ds-dock-ask${state.askOpen ? ' on' : ''}`,
+          title: t('askAi'), 'aria-label': t('askAi'),
+          onClick: () => store.patch({ askOpen: !state.askOpen }),
+        }, h(Icon, { name: 'comment', size: 15 }), h('span', null, t('askAi'))),
       )
     }
 
@@ -3765,13 +3766,6 @@ window.__ModuleLoader__.load({
         return () => element.removeEventListener('wheel', onWheel)
       }, [store])
       const onPointerDown = (event) => {
-        if (state.commentPick && event.button === 0) {
-          const rect = event.currentTarget.getBoundingClientRect()
-          const point = store.screenPoint(event, rect)
-          const target = componentTargetAt(state.doc.nodes, point)
-          if (target.nodeId) store.pickCommentTarget(target.nodeId)
-          return
-        }
         if (event.button === 1 || state.spaceHeld || state.tool === 'hand') {
           event.preventDefault()
           store.beginPan(event)
@@ -4121,7 +4115,6 @@ window.__ModuleLoader__.load({
       useEffect(() => { setTitle(state.doc.title || '') }, [state.doc.title])
       const counts = { frame: 0, rect: 0, ellipse: 0, text: 0, image: 0, total: 0 }
       walk(state.doc.nodes, (node) => { counts[node.type] += 1; counts.total += 1 })
-      const comments = (state.doc.comments || []).filter((comment) => !comment.pageId || comment.pageId === state.doc.activePageId)
       return h('div', { className: 'dsh-ds-inspector' },
         h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-section-title' }, t('doc')),
@@ -4155,40 +4148,6 @@ window.__ModuleLoader__.load({
               key: id, type: 'button', className: 'dsh-ds-preset',
               onClick: () => store.addFrame(id),
             }, h('b', null, label), h('span', null, size))),
-          ),
-        ),
-        h('div', { className: 'dsh-ds-section' },
-          h('div', { className: 'dsh-ds-section-title' }, `${t('commentList')} · ${comments.length}`),
-          comments.length
-            ? h('div', { className: 'dsh-ds-comment-list' },
-              ...comments.map((comment, index) => h('div', { key: comment.id, className: 'dsh-ds-comment-item' },
-                h('span', { className: 'dsh-ds-comment-index' }, String(index + 1)),
-                h('div', { className: 'dsh-ds-comment-body' },
-                  h('div', { className: 'dsh-ds-comment-text' }, comment.text),
-                  comment.nodeName
-                    ? h('div', { className: 'dsh-ds-comment-target' },
-                      comment.parentName ? `${comment.parentName} › ${comment.nodeName}` : comment.nodeName)
-                    : null,
-                ),
-                h('button', {
-                  type: 'button', className: 'dsh-ds-mini', title: t('remove'),
-                  onClick: () => store.removeComment(comment.id),
-                }, h(Icon, { name: 'close', size: 11 })),
-              )),
-            )
-            : h('div', { className: 'dsh-ds-muted', style: { fontSize: 11 } }, t('commentEmpty')),
-          h('div', { className: 'dsh-ds-actions', style: { marginTop: 6 } },
-            h('button', {
-              type: 'button', className: 'dsh-ds-btn primary',
-              disabled: state.commentSending || comments.length === 0,
-              onClick: () => store.sendComments(),
-            }, state.commentSending ? t('saving') : t('commentSend')),
-            comments.length
-              ? h('button', {
-                type: 'button', className: 'dsh-ds-btn',
-                onClick: () => store.toggleCommentPick(),
-              }, t('commentAdd'))
-              : null,
           ),
         ),
         h('div', { className: 'dsh-ds-section' },
@@ -4551,26 +4510,16 @@ window.__ModuleLoader__.load({
         ? t('askSelection', { n: state.selection.length })
         : t('noSelection')
       const queue = store.pageComments()
-      const target = state.commentTarget
       const inputRef = useRef(null)
       useEffect(() => {
-        if (target && inputRef.current) inputRef.current.focus()
-      }, [target])
+        if (state.askOpen && inputRef.current) inputRef.current.focus()
+      }, [state.askOpen])
       return h('div', { className: 'dsh-ds-askdock' },
-        target ? h('div', { className: 'dsh-ds-ask-target-chip' },
-          h(Icon, { name: 'comment', size: 11 }),
-          h('span', null, `${t('commentTarget')}：${target.parentName ? `${target.parentName} › ` : ''}${target.nodeName}`),
-          h('button', {
-            type: 'button', className: 'dsh-ds-iconbtn', style: { width: 18, height: 18 },
-            title: t('cancel'), 'aria-label': t('cancel'),
-            onClick: () => store.patch({ commentTarget: null }),
-          }, h(Icon, { name: 'close', size: 10 })),
-        ) : null,
         h('div', { className: 'dsh-ds-askrow' },
           h('button', {
             type: 'button', className: `dsh-ds-askcomment${state.commentPick ? ' on' : ''}`,
-            title: state.commentPick ? t('commentPickActive') : t('commentPick'),
-            'aria-label': t('commentPick'),
+            title: t('comment'),
+            'aria-label': t('comment'),
             onClick: () => store.toggleCommentPick(),
           }, h(Icon, { name: 'comment', size: 15 })),
           h('div', { className: 'dsh-ds-ask' },
@@ -4578,15 +4527,14 @@ window.__ModuleLoader__.load({
             h('textarea', {
               ref: inputRef,
               className: 'dsh-ds-ask-input', rows: 1, value: state.askDraft,
-              placeholder: state.commentPick ? t('commentPickPlaceholder') : t('askPlaceholder'),
+              placeholder: t('askPlaceholder'),
               title: meta,
               onChange: (event) => store.patch({ askDraft: event.target.value }),
               onKeyDown: (event) => {
                 event.stopPropagation()
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault()
-                  if (state.commentTarget) store.queueRequest()
-                  else store.ask()
+                  store.ask()
                 }
               },
             }),
@@ -4594,7 +4542,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'dsh-ds-queuebtn', title: t('queueAdd'), 'aria-label': t('queueAdd'),
               disabled: state.askSending,
               onClick: () => store.queueRequest(),
-            }, h(Icon, { name: 'plus', size: 15 })),
+            }, h(Icon, { name: 'queue', size: 15 })),
             h('button', {
               type: 'button', className: 'dsh-ds-send', title: t('askSend'),
               disabled: state.askSending || (!state.askDraft.trim() && queue.length === 0),
@@ -5048,14 +4996,14 @@ window.__ModuleLoader__.load({
         content = h(React.Fragment, null,
           h(Banner, { store, state, t }),
           h('div', { className: 'dsh-ds-main' },
-            state.wide ? h(LayersPanel, { store, state, t }) : null,
+            state.panelOpen && state.panelTab === 'layers' ? h(LayersPanel, { store, state, t }) : null,
             h('div', { className: 'dsh-ds-stage' },
               h(Canvas, { store, state, t }),
-              state.doc ? h(AskBar, { store, state, t }) : null,
+              state.doc && state.askOpen ? h(AskBar, { store, state, t }) : null,
+              state.doc ? h(ToolDock, { store, state, t }) : null,
             ),
-            state.wide ? h(Inspector, { store, state, t }) : null,
+            state.panelOpen && state.panelTab === 'properties' ? h(Inspector, { store, state, t }) : null,
           ),
-          !state.wide ? h(BottomPanel, { store, state, t }) : null,
         )
       }
 

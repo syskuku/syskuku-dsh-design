@@ -158,17 +158,17 @@ test('new text layers pick up the stored default font', () => {
   assert.equal(second.fontFamily, undefined)
 })
 
-test('comment pick records the component and queues the request with its parent', () => {
+test('comment tool places a draft at the clicked point, targets the component and its parent', () => {
   const store = makeStore()
-  store.pickCommentTarget('c')
-  assert.equal(store.state.commentPick, false)
-  assert.equal(store.state.commentTarget.nodeId, 'c')
-  assert.equal(store.state.commentTarget.parentId, 'g1')
-  assert.equal(store.state.commentTarget.parentName, 'G')
-  store.patch({ askDraft: '把按钮改成品牌色' })
-  store.queueRequest()
-  assert.equal(store.state.askDraft, '')
-  assert.equal(store.state.commentTarget, null)
+  store.toggleCommentPick()
+  assert.equal(store.state.tool, 'comment')
+  // c lives inside group g1 at absolute (50,60); the point is inside c
+  store.startComment({ x: 60, y: 70 })
+  assert.equal(store.state.commentDraft.nodeId, 'c')
+  assert.equal(store.state.commentDraft.parentId, 'g1')
+  assert.equal(store.state.commentDraft.parentName, 'G')
+  store.patch({ commentText: '把按钮改成品牌色' })
+  store.saveComment()
   const queue = store.pageComments()
   assert.equal(queue.length, 1)
   assert.equal(queue[0].text, '把按钮改成品牌色')
@@ -176,7 +176,7 @@ test('comment pick records the component and queues the request with its parent'
   assert.equal(queue[0].parentId, 'g1')
 })
 
-test('queue button works without a picked component and rejects empty text', () => {
+test('queue button adds the current draft and rejects empty text', () => {
   const store = makeStore()
   store.patch({ askDraft: '' })
   store.queueRequest()
