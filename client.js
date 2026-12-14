@@ -2835,6 +2835,7 @@ window.__ModuleLoader__.load({
         scrollbar-width: none;
       }
       .dsh-ds-pages::-webkit-scrollbar { display: none; }
+      .dsh-ds-pages.compact { overflow: visible; }
       .dsh-ds-pages-measure {
         position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 2px;
         visibility: hidden; pointer-events: none; white-space: nowrap;
