@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const source = await readFile(path.join(here, '..', 'client.js'), 'utf8')
+let captured = null
+globalThis.window = { __ModuleLoader__: { load(spec) { captured = spec } } }
+globalThis.localStorage = { getItem: () => null, setItem: () => {} }
+globalThis.document = {}
+new Function(source)()
+const mod = captured.factory(() => ({}))
+const { EditorStore } = mod.__test
+
+function makeDoc() {
+  const rect = (id, x, y, w = 100, h = 40) => ({
+    id, type: 'rect', name: id, x, y, w, h, rotation: 0, opacity: 1, visible: true, locked: false,
+  })
+  const doc = {
+    schema: 2, version: 3, title: 'T', canvas: { background: '#eef0f3' },
+    pages: [{ id: 'p1', name: 'Page 1', nodes: [] }], activePageId: 'p1',
+    nodes: [{
+      id: 'f1', type: 'frame', name: 'F', x: 0, y: 0, w: 390, h: 844,
+      rotation: 0, opacity: 1, visible: true, locked: false, fill: '#fff', radius: 12, clip: true,
+      children: [
+        rect('a', 10, 20),
+        rect('b', 30, 40),
+        {
+          id: 'g1', type: 'group', name: 'G', x: 50, y: 60, w: 120, h: 80,
+          rotation: 0, opacity: 1, visible: true, locked: false,
+          children: [rect('c', 0, 0), rect('d', 20, 30)],
+        },
+      ],
+    }],
+    comments: [],
+  }
+  doc.pages[0].nodes = doc.nodes
+  doc.pages[0].activePageId = 'p1'
+  return doc
+}
+
+function makeStore(doc = makeDoc()) {
+  const store = new EditorStore('s1')
+  store.scheduleSave = () => {}
+  store.toast = () => {}
+  store.patch({ doc, status: 'ready' })
+  return store
+}
+
+function findById(nodes, id) {
+  for (const node of nodes) {
+    if (node.id === id) return node
+    if (node.children) {
+      const found = findById(node.children, id)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+test('grouping siblings still works and names the group by count', () => {
+  const store = makeStore()
+  store.patch({ selection: ['a', 'b'] })
+  store.groupSelection()
+  const group = findById(store.state.doc.nodes, store.state.selection[0])
+  assert.ok(group && group.type === 'group')
+  assert.deepEqual(group.children.map((n) => n.id), ['a', 'b'])
+  assert.equal(group.name, '组合 2')
+  assert.equal(group.x, 10)
+  assert.equal(group.y, 20)
+  assert.equal(group.children[0].x, 0)
+  assert.equal(group.children[1].x, 20)
+})
+
+test('grouping works across different parent levels (converts to absolute coordinates)', () => {
+  const store = makeStore()
+  // a is a child of the frame, c lives inside group g1
+  store.patch({ selection: ['a', 'c'] })
+  store.groupSelection()
+  const group = findById(store.state.doc.nodes, store.state.selection[0])
+  assert.ok(group && group.type === 'group')
+  assert.equal(group.children.length, 2)
+  assert.deepEqual(group.children.map((n) => n.id).sort(), ['a', 'c'])
+  // absolute position must be preserved: a was at (10,20), c at (50,60)
+  assert.equal(group.x, 10)
+  assert.equal(group.y, 20)
+  const a = group.children.find((n) => n.id === 'a')
+  const c = group.children.find((n) => n.id === 'c')
+  assert.equal(a.x, 0)
+  assert.equal(a.y, 0)
+  assert.equal(c.x, 40)
+  assert.equal(c.y, 40)
+  assert.equal(findById(store.state.doc.nodes, 'g1').children.some((n) => n.id === 'c'), false)
+})
+
+test('grouping a container and its own child only moves the outer one', () => {
+  const store = makeStore()
+  store.patch({ selection: ['g1', 'c'] })
+  store.groupSelection()
+  // only one top-level layer remains => same as before, nothing is lost
+  const g = findById(store.state.doc.nodes, 'g1')
+  assert.ok(g && g.type === 'group')
+  assert.ok(findById(store.state.doc.nodes, 'c'))
+})
+
+test('topGroupAncestorOf finds the outermost group around a node', () => {
+  const store = makeStore()
+  const inner = findById(store.state.doc.nodes, 'g1')
+  inner.children.push({
+    id: 'g2', type: 'group', name: 'G2', x: 0, y: 0, w: 50, h: 50,
+    rotation: 0, opacity: 1, visible: true, locked: false,
+    children: [{ id: 'e', type: 'rect', name: 'e', x: 0, y: 0, w: 20, h: 20, rotation: 0, opacity: 1, visible: true, locked: false }],
+  })
+  assert.equal(store.topGroupAncestorOf('e').id, 'g1')
+  assert.equal(store.topGroupAncestorOf('c').id, 'g1')
+  assert.equal(store.topGroupAncestorOf('a'), null)
+})
+
+test('artboardDoc keeps a single frame only', () => {
+  const store = makeStore()
+  store.state.doc.nodes.push({
+    id: 'f2', type: 'frame', name: 'Second', x: 500, y: 0, w: 390, h: 844,
+    rotation: 0, opacity: 1, visible: true, locked: false, fill: '#fff', radius: 0, clip: true, children: [],
+  })
+  const sub = store.artboardDoc('f2')
+  assert.equal(sub.nodes.length, 1)
+  assert.equal(sub.nodes[0].id, 'f2')
+  assert.equal(sub.pages.length, 1)
+  assert.equal(sub.pages[0].nodes.length, 1)
+  assert.equal(store.state.doc.nodes.length, 2)
+})
+
+test('new text layers pick up the stored default font', () => {
+  const store = makeStore()
+  store.setDefaultFont('"Noto Sans SC", sans-serif')
+  assert.equal(store.state.defaultFont, '"Noto Sans SC", sans-serif')
+  let added = null
+  store.commit = (mutator) => { mutator(store.state.doc) }
+  store.commit(() => {})
+  // call addShape with a patched commit that keeps the state doc for convenience
+  const originalCommit = EditorStore.prototype.commit
+  store.commit = (mutator) => {
+    mutator(store.state.doc)
+    store.patch({ editSeq: store.state.editSeq + 1 })
+  }
+  store.addShape('text', { x: 100, y: 100 })
+  const id = store.state.selection[0]
+  added = findById(store.state.doc.nodes, id)
+  assert.ok(added)
+  assert.equal(added.type, 'text')
+  assert.equal(added.fontFamily, '"Noto Sans SC", sans-serif')
+  // a rect is not affected
+  store.addShape('rect', { x: 100, y: 100 })
+  const second = findById(store.state.doc.nodes, store.state.selection[0])
+  assert.equal(second.type, 'rect')
+  assert.equal(second.fontFamily, undefined)
+})
+
+test('comment pick records the component and queues the request with its parent', () => {
+  const store = makeStore()
+  store.pickCommentTarget('c')
+  assert.equal(store.state.commentPick, false)
+  assert.equal(store.state.commentTarget.nodeId, 'c')
+  assert.equal(store.state.commentTarget.parentId, 'g1')
+  assert.equal(store.state.commentTarget.parentName, 'G')
+  store.patch({ askDraft: '把按钮改成品牌色' })
+  store.queueRequest()
+  assert.equal(store.state.askDraft, '')
+  assert.equal(store.state.commentTarget, null)
+  const queue = store.pageComments()
+  assert.equal(queue.length, 1)
+  assert.equal(queue[0].text, '把按钮改成品牌色')
+  assert.equal(queue[0].nodeId, 'c')
+  assert.equal(queue[0].parentId, 'g1')
+})
+
+test('queue button works without a picked component and rejects empty text', () => {
+  const store = makeStore()
+  store.patch({ askDraft: '' })
+  store.queueRequest()
+  assert.equal(store.pageComments().length, 0)
+  store.patch({ askDraft: '整体颜色再亮一点' })
+  store.queueRequest()
+  assert.equal(store.pageComments().length, 1)
+  assert.equal(store.pageComments()[0].nodeId, '')
+})

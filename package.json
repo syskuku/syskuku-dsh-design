@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-design-studio",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "private": true,
   "type": "module",
   "description": "A Figma-like UI designer in the DSH right sidebar, with an ask-the-agent composer.",

@@ -128,7 +128,10 @@ window.__ModuleLoader__.load({
       name: '名称',
       selection: '已选',
       noSelection: '未选中图层',
-      askPlaceholder: '问 AI：这个布局合理吗？或让它把主按钮改成品牌色…',
+      askPlaceholder: '向AI提要求即可',
+      defaultFont: '默认字体',
+      defaultFontHint: '新建的文本图层会默认用这个字体；已经存在的文字不受影响。',
+      exportBoard: '导出画板',
       askSelection: '针对选中的 {n} 个图层提问',
       askSend: '发送',
       askQueued: '已发给 AI，回答会出现在左侧对话',
@@ -144,6 +147,15 @@ window.__ModuleLoader__.load({
       commentCount: '{n} 条评论',
       commentPrompt: '我在这份设计上留了几条评论，请按评论逐条修改稿子。',
       commentList: '本页评论',
+      commentTarget: '评论组件',
+      commentPick: '选择要评论的组件',
+      commentPickActive: '评论中：请点击画布上的组件',
+      commentPickPlaceholder: '点击画布上的组件，选中后再写要求',
+      queueAdd: '加入队列',
+      queueTitle: '待发送队列',
+      queueNoTarget: '未指定组件',
+      queueNeedText: '先写下要求，再加入队列',
+      cancel: '取消',
       settings: '设置',
       about: '关于',
       aboutDesc: 'DSH UI 设计器 · 在右侧栏直接画界面、改稿，并随时让 AI 一起改。',
@@ -322,7 +334,10 @@ window.__ModuleLoader__.load({
       name: 'Name',
       selection: 'Selected',
       noSelection: 'No layer selected',
-      askPlaceholder: 'Ask the agent: is this layout right? Or make the primary button brand-colored…',
+      askPlaceholder: 'Ask AI to make changes',
+      defaultFont: 'Default font',
+      defaultFontHint: 'New text layers use this font by default; existing text is unchanged.',
+      exportBoard: 'Export artboard',
       askSelection: 'Ask about {n} selected layers',
       askSend: 'Send',
       askQueued: 'Sent to the agent; the answer appears in the conversation',
@@ -338,6 +353,15 @@ window.__ModuleLoader__.load({
       commentCount: '{n} comments',
       commentPrompt: 'I left comments on this design; please change the design to address each one.',
       commentList: 'Comments on this page',
+      commentTarget: 'Commenting on',
+      commentPick: 'Pick a component to comment on',
+      commentPickActive: 'Comment mode: click a component on the canvas',
+      commentPickPlaceholder: 'Click a component on the canvas, then type the change',
+      queueAdd: 'Add to queue',
+      queueTitle: 'Queued requests',
+      queueNoTarget: 'No component selected',
+      queueNeedText: 'Type a request first, then add it to the queue',
+      cancel: 'Cancel',
       settings: 'Settings',
       about: 'About',
       aboutDesc: 'DSH UI designer: sketch and edit interfaces in the right sidebar, with the agent alongside.',
@@ -1149,7 +1173,7 @@ window.__ModuleLoader__.load({
       return node
     }
 
-    const TOOL_IDS = ['select', 'frame', 'rect', 'ellipse', 'text', 'image', 'hand', 'comment']
+    const TOOL_IDS = ['select', 'frame', 'rect', 'ellipse', 'text', 'image', 'hand']
 
     function readStoredTool() {
       try {
@@ -1157,6 +1181,14 @@ window.__ModuleLoader__.load({
         return TOOL_IDS.includes(saved) ? saved : 'hand'
       } catch {
         return 'hand'
+      }
+    }
+
+    function readStoredDefaultFont() {
+      try {
+        return localStorage.getItem('dsh.designer.defaultFont') || ''
+      } catch {
+        return ''
       }
     }
 
@@ -1178,6 +1210,7 @@ window.__ModuleLoader__.load({
           selection: [],
           hoverId: null,
           tool: readStoredTool(),
+          defaultFont: readStoredDefaultFont(),
           zoom: 1,
           pan: { x: 40, y: 40 },
           viewport: { w: 0, h: 0 },
@@ -1205,10 +1238,13 @@ window.__ModuleLoader__.load({
           updateInfo: null,
           spaceHeld: false,
           exportOpen: false,
+          frameExportId: null,
           briefOpen: false,
           commentMode: false,
           commentDraft: null,
           commentText: '',
+          commentPick: false,
+          commentTarget: null,
           settingsOpen: false,
           pluginVersion: '',
           guides: [],
@@ -1500,6 +1536,12 @@ window.__ModuleLoader__.load({
         try { localStorage.setItem('dsh.designer.tool', tool) } catch { /* storage may be unavailable */ }
       }
 
+      setDefaultFont(font) {
+        const value = typeof font === 'string' ? font : ''
+        this.patch({ defaultFont: value })
+        try { localStorage.setItem('dsh.designer.defaultFont', value) } catch { /* storage may be unavailable */ }
+      }
+
       setSelection(ids) {
         this.patch({ selection: ids })
       }
@@ -1511,6 +1553,66 @@ window.__ModuleLoader__.load({
           commentText: '',
           selection: [],
         })
+      }
+
+      toggleCommentPick() {
+        const next = !this.state.commentPick
+        this.patch({
+          commentPick: next,
+          commentDraft: null,
+          commentText: '',
+          ...(next ? {} : { commentTarget: null }),
+        })
+      }
+
+      /** The comment icon was clicked and a component was picked on the canvas. */
+      pickCommentTarget(nodeId) {
+        const doc = this.state.doc
+        if (!doc) return
+        const id = typeof nodeId === 'string' ? nodeId : (nodeId && nodeId.id)
+        const found = findNode(doc.nodes, id)
+        if (!found) return
+        const box = absoluteOf(doc.nodes, id)
+        const parent = found.parent
+        this.patch({
+          commentPick: false,
+          commentTarget: {
+            nodeId: id,
+            nodeName: found.node.name || id,
+            parentId: parent ? parent.id : '',
+            parentName: parent ? (parent.name || parent.id) : '',
+            x: box ? Math.round(box.x + box.w / 2) : 0,
+            y: box ? Math.round(box.y + box.h / 2) : 0,
+          },
+          selection: [id],
+        })
+      }
+
+      /** Put the current draft (bound to the picked component, if any) at the bottom of the queue. */
+      queueRequest() {
+        const doc = this.state.doc
+        if (!doc) return
+        const text = this.state.askDraft.trim()
+        if (!text) {
+          this.toast(this.t('queueNeedText'), 'warn')
+          return
+        }
+        const target = this.state.commentTarget || {}
+        const comment = {
+          id: newId('comment'),
+          nodeId: target.nodeId || '',
+          nodeName: target.nodeName || '',
+          parentId: target.parentId || '',
+          parentName: target.parentName || '',
+          text,
+          x: target.x || 0,
+          y: target.y || 0,
+          pageId: doc.activePageId,
+          createdAt: Date.now(),
+          order: (doc.comments || []).length,
+        }
+        this.commit((d) => { d.comments = [...(d.comments || []), comment] })
+        this.patch({ askDraft: '', commentTarget: null })
       }
 
       cancelComment() {
@@ -1750,38 +1852,67 @@ window.__ModuleLoader__.load({
           this.toast(this.t('groupNeedTwo'), 'warn')
           return
         }
-        const base = findNode(this.state.doc.nodes, ids[0])
-        if (!base) return
-        const parentId = base.parent ? base.parent.id : null
-        const ordered = ids.map((id) => findNode(this.state.doc.nodes, id))
-          .filter(Boolean)
-          .sort((left, right) => left.index - right.index)
-        if (ordered.length < 2 || ordered.some((found) => (found.parent ? found.parent.id : null) !== parentId)) {
-          this.toast(this.t('groupSameLevel'), 'warn')
+        const doc0 = this.state.doc
+        const map = absoluteMap(doc0.nodes)
+        const picked = ids.map((id) => findNode(doc0.nodes, id)).filter(Boolean)
+        const idSet = new Set(picked.map((item) => item.node.id))
+        // If both a container and something inside it are selected, keep the outer one.
+        const chosen = picked.filter((item) => {
+          let cursor = item.parent
+          while (cursor) {
+            if (idSet.has(cursor.id)) return false
+            const up = findNode(doc0.nodes, cursor.id)
+            cursor = up ? up.parent : null
+          }
+          return true
+        })
+        if (chosen.length < 2) {
+          this.toast(this.t('groupNeedTwo'), 'warn')
           return
         }
-        const minX = Math.min(...ordered.map((found) => found.node.x))
-        const minY = Math.min(...ordered.map((found) => found.node.y))
-        const maxX = Math.max(...ordered.map((found) => found.node.x + found.node.w))
-        const maxY = Math.max(...ordered.map((found) => found.node.y + found.node.h))
+        // Layers from different parents are allowed: the group goes into the first layer's
+        // parent and every member is converted to that parent's coordinates.
+        const parentId = chosen[0].parent ? chosen[0].parent.id : null
+        const parentAbs = parentId ? map[parentId] : { x: 0, y: 0 }
+        const paintIndex = new Map(visibleNodesInPaintOrder(doc0.nodes).map((node, index) => [node.id, index]))
+        chosen.sort((left, right) => (paintIndex.get(left.node.id) || 0) - (paintIndex.get(right.node.id) || 0))
+        const boxes = chosen.map((item) => ({
+          id: item.node.id,
+          abs: map[item.node.id],
+          index: item.index,
+          parentId: item.parent ? item.parent.id : null,
+        })).filter((entry) => entry.abs)
+        if (boxes.length < 2) return
+        const minX = Math.min(...boxes.map((entry) => entry.abs.x))
+        const minY = Math.min(...boxes.map((entry) => entry.abs.y))
+        const maxX = Math.max(...boxes.map((entry) => entry.abs.x + entry.abs.w))
+        const maxY = Math.max(...boxes.map((entry) => entry.abs.y + entry.abs.h))
+        let groupCount = 0
+        walk(doc0.nodes, (node) => { if (node.type === 'group') groupCount += 1 })
         const group = {
-          id: newId('group'), type: 'group', name: `组合 ${this.state.doc.nodes.filter((node) => node.type === 'group').length + 1}`,
-          x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY),
+          id: newId('group'), type: 'group', name: `组合 ${groupCount + 1}`,
+          x: Math.round(minX - parentAbs.x), y: Math.round(minY - parentAbs.y),
+          w: Math.max(1, Math.round(maxX - minX)), h: Math.max(1, Math.round(maxY - minY)),
           rotation: 0, opacity: 1, visible: true, locked: false, children: [],
         }
-        const insertIndex = ordered[0].index
+        const directIndexes = boxes.filter((entry) => entry.parentId === parentId).map((entry) => entry.index)
+        const insertIndex = directIndexes.length ? Math.min(...directIndexes) : null
         this.commit((doc) => {
-          for (const item of ordered) {
-            const found = findNode(doc.nodes, item.node.id)
+          let moved = 0
+          for (const entry of boxes) {
+            const found = findNode(doc.nodes, entry.id)
             if (!found) continue
             const [node] = found.siblings.splice(found.index, 1)
-            node.x = Math.round(node.x - minX)
-            node.y = Math.round(node.y - minY)
+            node.x = Math.round(entry.abs.x - minX)
+            node.y = Math.round(entry.abs.y - minY)
             group.children.push(node)
+            moved += 1
           }
+          if (!moved) return
           const parent = parentId ? findNode(doc.nodes, parentId) : undefined
           const target = parent ? parent.node.children : doc.nodes
-          target.splice(Math.min(insertIndex, target.length), 0, group)
+          target.splice(insertIndex === null ? target.length : Math.min(insertIndex, target.length), 0, group)
+          fitGroupsBottomUp(doc.nodes)
         })
         this.patch({ selection: [group.id] })
       }
@@ -1824,12 +1955,16 @@ window.__ModuleLoader__.load({
           return
         }
         const margin = 56
-        const zoom = clamp(Math.min((canvas.w - margin * 2) / box.w, (canvas.h - margin * 2) / box.h, 1.5), MIN_ZOOM, 3)
+        // Leave room at the top so the floating AI pill and the artboard header row
+        // (frame name + export icon) do not overlap after "fit view".
+        const topClear = 96
+        const availableH = Math.max(80, canvas.h - topClear - 40)
+        const zoom = clamp(Math.min((canvas.w - margin * 2) / box.w, availableH / box.h, 1.5), MIN_ZOOM, 3)
         this.patch({
           zoom,
           pan: {
             x: (canvas.w - box.w * zoom) / 2 - box.x * zoom,
-            y: (canvas.h - box.h * zoom) / 2 - box.y * zoom,
+            y: topClear + (availableH - box.h * zoom) / 2 - box.y * zoom,
           },
         })
       }
@@ -1909,6 +2044,7 @@ window.__ModuleLoader__.load({
           }
         }
         const node = defaultNode(type, x, y)
+        if (type === 'text' && this.state.defaultFont) node.fontFamily = this.state.defaultFont
         this.commit((doc) => {
           if (parentId) {
             const parent = findNode(doc.nodes, parentId)
@@ -2078,6 +2214,12 @@ window.__ModuleLoader__.load({
       }
 
       beginNodeDrag(event, node) {
+        if (this.state.commentPick) {
+          event.stopPropagation()
+          event.preventDefault()
+          this.pickCommentTarget(node.id)
+          return
+        }
         if (this.state.tool !== 'select') return
         event.stopPropagation()
         event.preventDefault()
@@ -2086,7 +2228,10 @@ window.__ModuleLoader__.load({
         if (additive) {
           selection = selection.includes(node.id) ? selection.filter((id) => id !== node.id) : [...selection, node.id]
         } else if (!selection.includes(node.id)) {
-          selection = [node.id]
+          // Figma-like: click inside a group picks the outer group first; click again to go
+          // inside. Without this the group could never be moved by dragging on the canvas.
+          const outer = this.topGroupAncestorOf(node.id)
+          selection = outer && !(selection.length === 1 && selection[0] === outer.id) ? [outer.id] : [node.id]
         }
         this.patch({ selection, editingId: null })
         if (node.locked || additive) return
@@ -2105,6 +2250,16 @@ window.__ModuleLoader__.load({
           historyPushed: false,
         }
         this.attachPointer()
+      }
+
+      topGroupAncestorOf(id) {
+        let found = findNode(this.state.doc.nodes, id)
+        let top = null
+        while (found && found.parent) {
+          if (found.parent.type === 'group') top = found.parent
+          found = findNode(this.state.doc.nodes, found.parent.id)
+        }
+        return top
       }
 
       beginResize(event, handle, id) {
@@ -2330,14 +2485,14 @@ window.__ModuleLoader__.load({
         downloadBlob(`${this.safeName()}.json`, new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }))
       }
 
-      exportHtml() {
-        if (!this.state.doc) return
-        downloadBlob(`${this.safeName()}.html`, new Blob([docToHtml(this.state.doc)], { type: 'text/html;charset=utf-8' }))
+      exportHtml(doc = this.state.doc, name = this.safeName()) {
+        if (!doc) return
+        downloadBlob(`${name}.html`, new Blob([docToHtml(doc)], { type: 'text/html;charset=utf-8' }))
       }
 
-      exportZip() {
-        if (!this.state.doc) return
-        const doc = clone(this.state.doc)
+      exportZip(source = this.state.doc, name = this.safeName()) {
+        if (!source) return
+        const doc = clone(source)
         syncActivePage(doc)
         const readme = [
           'DSH UI 设计器导出包',
@@ -2360,7 +2515,7 @@ window.__ModuleLoader__.load({
         if (doc.brief && doc.brief.text && doc.brief.text.trim()) {
           files.push({ name: 'requirements.md', data: doc.brief.text })
         }
-        downloadBlob(`${this.safeName()}.zip`, zipStore(files))
+        downloadBlob(`${name}.zip`, zipStore(files))
       }
 
       exportDesign() {
@@ -2474,15 +2629,15 @@ window.__ModuleLoader__.load({
         this.toast('已复制 JSON', 'ok')
       }
 
-      exportSvg() {
-        if (!this.state.doc) return
-        downloadBlob(`${this.safeName()}.svg`, new Blob([docToSvg(this.state.doc)], { type: 'image/svg+xml' }))
+      exportSvg(doc = this.state.doc, name = this.safeName()) {
+        if (!doc) return
+        downloadBlob(`${name}.svg`, new Blob([docToSvg(doc)], { type: 'image/svg+xml' }))
       }
 
-      exportPng() {
-        if (!this.state.doc) return
-        const svg = docToSvg(this.state.doc)
-        const box = docBBox(this.state.doc) || { w: 800, h: 600 }
+      exportPng(doc = this.state.doc, name = this.safeName()) {
+        if (!doc) return
+        const svg = docToSvg(doc)
+        const box = docBBox(doc) || { w: 800, h: 600 }
         const scale = 2
         const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
         const image = new Image()
@@ -2504,7 +2659,7 @@ window.__ModuleLoader__.load({
               this.toast('导出失败', 'error')
               return
             }
-            downloadBlob(`${this.safeName()}.png`, blob)
+            downloadBlob(`${name}.png`, blob)
           }, 'image/png')
         }
         image.onerror = () => {
@@ -2514,9 +2669,45 @@ window.__ModuleLoader__.load({
         image.src = url
       }
 
+      /** A one-frame document used by the per-artboard export button. */
+      artboardDoc(frameId) {
+        const doc = this.state.doc
+        if (!doc) return null
+        const frame = doc.nodes.find((node) => node.id === frameId && node.type === 'frame')
+        if (!frame) return null
+        const sub = clone(doc)
+        syncActivePage(sub)
+        sub.nodes = [clone(frame)]
+        sub.pages = [{ id: sub.activePageId, name: frame.name || '画板', nodes: sub.nodes }]
+        sub.title = frame.name || doc.title || '画板'
+        return sub
+      }
+
+      /** Export just one artboard (frame) as html / zip / svg / png / json. */
+      exportArtboard(frameId, format) {
+        const doc = this.artboardDoc(frameId)
+        if (!doc) return
+        const frame = doc.nodes[0]
+        const suffix = String(frame.name || 'frame').replace(/[\\/:*?"<>|]+/g, '-').trim().slice(0, 40) || 'frame'
+        const name = `${this.safeName()}-${suffix}`
+        if (format === 'html') return this.exportHtml(doc, name)
+        if (format === 'zip') return this.exportZip(doc, name)
+        if (format === 'svg') return this.exportSvg(doc, name)
+        if (format === 'png') return this.exportPng(doc, name)
+        if (format === 'json') {
+          downloadBlob(`${name}.json`, new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }))
+        }
+      }
+
       async ask() {
-        const prompt = this.state.askDraft.trim()
-        if (!prompt) {
+        let prompt = this.state.askDraft.trim()
+        if (this.state.commentTarget && prompt) {
+          // The typed request is bound to a picked component: put it in the queue, then send all.
+          this.queueRequest()
+          prompt = ''
+        }
+        const comments = this.pageComments()
+        if (!prompt && comments.length === 0) {
           this.toast(this.t('sendFirst'), 'warn')
           return
         }
@@ -2526,11 +2717,25 @@ window.__ModuleLoader__.load({
             method: 'POST',
             body: JSON.stringify({
               sessionId: this.sessionId,
-              prompt,
+              prompt: prompt || this.t('commentPrompt'),
               selectionIds: this.state.selection,
+              comments: comments.map((comment, index) => ({
+                index: index + 1,
+                nodeId: comment.nodeId,
+                nodeName: comment.nodeName,
+                parentId: comment.parentId,
+                parentName: comment.parentName,
+                x: comment.x,
+                y: comment.y,
+                text: comment.text,
+              })),
             }),
           })
-          this.patch({ askSending: false, askDraft: '' })
+          const sent = new Set(comments.map((comment) => comment.id))
+          if (sent.size) {
+            this.commit((doc) => { doc.comments = (doc.comments || []).filter((comment) => !sent.has(comment.id)) })
+          }
+          this.patch({ askSending: false, askDraft: '', commentTarget: null, commentPick: false })
           this.toast(this.t('askQueued'), 'ok')
         } catch (error) {
           this.patch({ askSending: false })
@@ -2946,15 +3151,63 @@ window.__ModuleLoader__.load({
       .dsh-ds-kv { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; color: var(--ds-muted); }
       .dsh-ds-kv b { color: var(--ds-text); font-weight: 500; }
       .dsh-ds-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
-      .dsh-ds-ask {
+      .dsh-ds-askdock {
         position: absolute; top: 10px; right: 10px; z-index: 26;
+        width: min(340px, calc(100% - 20px)); max-width: 340px;
+        display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+      }
+      .dsh-ds-askrow { display: flex; align-items: center; gap: 4px; width: 100%; }
+      .dsh-ds-askcomment {
+        width: 28px; height: 28px; flex: none; padding: 0; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center;
+        border: 1px solid var(--ds-line); background: var(--ds-panel); color: var(--ds-muted);
+        cursor: pointer; box-shadow: 0 6px 18px rgba(15,23,42,.12);
+      }
+      .dsh-ds-askcomment:hover { color: var(--ds-text); border-color: var(--ds-accent); }
+      .dsh-ds-askcomment.on { background: var(--ds-accent); border-color: var(--ds-accent); color: #fff; }
+      .dsh-ds-ask {
+        position: relative; flex: 1; min-width: 0;
         display: flex; align-items: center; gap: 3px;
-        width: min(320px, calc(100% - 20px)); max-width: 320px;
         padding: 4px 5px 4px 7px;
         border: 1px solid var(--ds-line); border-radius: 999px;
         background: color-mix(in srgb, var(--ds-panel) 92%, transparent);
         box-shadow: 0 8px 24px rgba(15,23,42,.16);
         backdrop-filter: blur(8px);
+      }
+      .dsh-ds-ask .dsh-ds-queuebtn {
+        width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: transparent; color: var(--ds-muted); cursor: pointer;
+      }
+      .dsh-ds-ask .dsh-ds-queuebtn:hover { background: var(--ds-panel-2); color: var(--ds-text); }
+      .dsh-ds-askqueue {
+        width: 100%; display: flex; flex-direction: column; gap: 4px;
+        max-height: 188px; overflow: auto; padding: 5px;
+        border: 1px solid var(--ds-line); border-radius: 16px;
+        background: var(--ds-panel); box-shadow: 0 10px 26px rgba(15,23,42,.16);
+        backdrop-filter: blur(8px);
+      }
+      .dsh-ds-askqueue-title {
+        display: flex; align-items: center; gap: 5px; padding: 2px 6px 0;
+        font-size: 10px; color: var(--ds-muted);
+      }
+      .dsh-ds-askqueue-item {
+        display: flex; align-items: flex-start; gap: 6px; padding: 5px 6px;
+        border-radius: 12px; background: var(--ds-bg);
+      }
+      .dsh-ds-askqueue-num {
+        flex: none; width: 16px; height: 16px; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: var(--ds-accent); color: #fff; font-size: 9px; font-weight: 700;
+      }
+      .dsh-ds-askqueue-body { flex: 1; min-width: 0; }
+      .dsh-ds-askqueue-target { font-size: 10px; color: var(--ds-muted); }
+      .dsh-ds-askqueue-text { font-size: 11px; line-height: 1.45; word-break: break-word; }
+      .dsh-ds-ask-target-chip {
+        display: flex; align-items: center; gap: 5px; max-width: 100%;
+        padding: 3px 8px; border-radius: 999px; font-size: 10px;
+        color: var(--ds-accent); border: 1px solid color-mix(in srgb, var(--ds-accent) 40%, var(--ds-line));
+        background: color-mix(in srgb, var(--ds-panel) 92%, transparent);
       }
       .dsh-ds-ask-dot {
         flex: none; height: 22px; padding: 0 6px; border-radius: 999px;
@@ -3055,6 +3308,42 @@ window.__ModuleLoader__.load({
         color: var(--ds-text); font: 11px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
         white-space: pre-wrap; word-break: break-word;
       }
+
+      /* ---- 统一设计语言：按钮、输入框、标签全部用药丸形 ---- */
+      .dsh-ds-btn, .dsh-ds-iconbtn, .dsh-ds-tab, .dsh-ds-zoom, .dsh-ds-page, .dsh-ds-page-add,
+      .dsh-ds-page-close, .dsh-ds-preset, .dsh-ds-send, .dsh-ds-about-link, .dsh-ds-about-star,
+      .dsh-ds-comment-item, .dsh-ds-droproot, .dsh-ds-seg, .dsh-ds-seg button, .dsh-ds-mini,
+      .dsh-ds-selection-bar, .dsh-ds-selection-bar-btn, .dsh-ds-exports, .dsh-ds-exports button,
+      .dsh-ds-layer-caret, .dsh-ds-header, .dsh-ds-swatch, .dsh-ds-comment-draft-actions .dsh-ds-btn {
+        border-radius: 999px;
+      }
+      .dsh-ds-input, .dsh-ds-seg, .dsh-ds-layer, .dsh-ds-toast { border-radius: 999px; }
+      textarea.dsh-ds-input, .dsh-ds-brief-preview, .dsh-ds-update-cmd, .dsh-ds-update-note { border-radius: 16px; }
+      .dsh-ds-modal { border-radius: 22px; }
+      .dsh-ds-modal-head { border-radius: 22px 22px 0 0; }
+      .dsh-ds-exports { padding: 5px; overflow: hidden; }
+      .dsh-ds-frame-export { position: absolute; z-index: 13; pointer-events: none; height: 0; }
+      .dsh-ds-frame-export-anchor {
+        position: absolute; right: 0; bottom: 2px; transform-origin: right bottom;
+        display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: auto;
+      }
+      .dsh-ds-frame-export-btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 3px; width: 22px; height: 22px; padding: 0;
+        border: 1px solid var(--ds-line); border-radius: 999px;
+        background: color-mix(in srgb, var(--ds-panel) 92%, transparent); color: var(--ds-text);
+        font-size: 10px; cursor: pointer; box-shadow: 0 4px 12px rgba(15,23,42,.14);
+        backdrop-filter: blur(6px);
+      }
+      .dsh-ds-frame-export-btn:hover { border-color: var(--ds-accent); color: var(--ds-accent); }
+      .dsh-ds-frame-export-menu {
+        display: flex; gap: 3px; padding: 4px; border: 1px solid var(--ds-line); border-radius: 999px;
+        background: var(--ds-panel); box-shadow: 0 10px 26px rgba(15,23,42,.22);
+      }
+      .dsh-ds-frame-export-menu button {
+        height: 20px; padding: 0 7px; border: 0; border-radius: 999px;
+        background: transparent; color: var(--ds-text); font-size: 10px; cursor: pointer;
+      }
+      .dsh-ds-frame-export-menu button:hover { background: var(--ds-panel-2); color: var(--ds-accent); }
     `
 
     const ICONS = {
@@ -3183,7 +3472,6 @@ window.__ModuleLoader__.load({
         ['ellipse', 'ellipse', 'ellipse', 'O'],
         ['text', 'text', 'text', 'T'],
         ['image', 'image', 'image', 'I'],
-        ['comment', 'comment', 'comment', 'C'],
       ]
       const saveClass = state.saving ? 'saving' : state.dirty ? 'dirty' : ''
       return h('div', { className: 'dsh-ds-toolbar' },
@@ -3416,6 +3704,36 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function FrameExportMenu({ store, state, frame, abs, t }) {
+      const open = state.frameExportId === frame.id
+      return h('div', {
+        className: 'dsh-ds-frame-export',
+        style: { left: abs.x, top: abs.y, width: abs.w },
+      },
+        h('div', {
+          className: 'dsh-ds-frame-export-anchor',
+          style: { transform: `scale(${1 / state.zoom})` },
+        },
+          h('button', {
+            type: 'button', className: 'dsh-ds-frame-export-btn',
+            title: t('exportBoard'),
+            'aria-label': `${t('exportBoard')} ${frame.name}`,
+            onPointerDown: (event) => event.stopPropagation(),
+            onClick: (event) => {
+              event.stopPropagation()
+              store.patch({ frameExportId: open ? null : frame.id })
+            },
+          }, h(Icon, { name: 'download', size: 13 })),
+          open ? h('div', { className: 'dsh-ds-frame-export-menu', onPointerDown: (event) => event.stopPropagation() },
+            ...['html', 'zip', 'png', 'svg', 'json'].map((format) => h('button', {
+              key: format, type: 'button',
+              onClick: () => { store.exportArtboard(frame.id, format); store.patch({ frameExportId: null }) },
+            }, format.toUpperCase())),
+          ) : null,
+        ),
+      )
+    }
+
     function Canvas({ store, state, t }) {
       const ref = useRef(null)
       const absMap = state.doc ? absoluteMap(state.doc.nodes) : {}
@@ -3447,6 +3765,13 @@ window.__ModuleLoader__.load({
         return () => element.removeEventListener('wheel', onWheel)
       }, [store])
       const onPointerDown = (event) => {
+        if (state.commentPick && event.button === 0) {
+          const rect = event.currentTarget.getBoundingClientRect()
+          const point = store.screenPoint(event, rect)
+          const target = componentTargetAt(state.doc.nodes, point)
+          if (target.nodeId) store.pickCommentTarget(target.nodeId)
+          return
+        }
         if (event.button === 1 || state.spaceHeld || state.tool === 'hand') {
           event.preventDefault()
           store.beginPan(event)
@@ -3493,6 +3818,9 @@ window.__ModuleLoader__.load({
           style: { transform: `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})` },
         },
           state.doc.nodes.map((node) => h(NodeView, { key: node.id, store, state, node, absMap })),
+          ...state.doc.nodes
+            .filter((node) => node.type === 'frame' && node.visible !== false && absMap[node.id])
+            .map((frame) => h(FrameExportMenu, { key: `export-${frame.id}`, store, state, frame, abs: absMap[frame.id], t })),
           hover ? h('div', {
             className: 'dsh-ds-hover',
             style: { left: hover.x, top: hover.y, width: hover.w, height: hover.h },
@@ -3858,7 +4186,7 @@ window.__ModuleLoader__.load({
             comments.length
               ? h('button', {
                 type: 'button', className: 'dsh-ds-btn',
-                onClick: () => store.setTool('comment'),
+                onClick: () => store.toggleCommentPick(),
               }, t('commentAdd'))
               : null,
           ),
@@ -4222,26 +4550,78 @@ window.__ModuleLoader__.load({
       const meta = state.selection.length
         ? t('askSelection', { n: state.selection.length })
         : t('noSelection')
-      return h('div', { className: 'dsh-ds-ask' },
-        h('span', { className: 'dsh-ds-ask-dot', title: meta, 'aria-hidden': true }, 'AI'),
-        h('textarea', {
-          className: 'dsh-ds-ask-input', rows: 1, value: state.askDraft,
-          placeholder: state.selection.length ? t('askSelection', { n: state.selection.length }) : t('askPlaceholder'),
-          title: meta,
-          onChange: (event) => store.patch({ askDraft: event.target.value }),
-          onKeyDown: (event) => {
-            event.stopPropagation()
-            if (event.key === 'Enter' && !event.shiftKey) {
-              event.preventDefault()
-              store.ask()
-            }
-          },
-        }),
-        h('button', {
-          type: 'button', className: 'dsh-ds-send', title: t('askSend'),
-          disabled: state.askSending || !state.askDraft.trim(),
-          onClick: () => store.ask(),
-        }, state.askSending ? h('span', { className: 'dsh-ds-spin' }) : h(Icon, { name: 'send', size: 15 })),
+      const queue = store.pageComments()
+      const target = state.commentTarget
+      const inputRef = useRef(null)
+      useEffect(() => {
+        if (target && inputRef.current) inputRef.current.focus()
+      }, [target])
+      return h('div', { className: 'dsh-ds-askdock' },
+        target ? h('div', { className: 'dsh-ds-ask-target-chip' },
+          h(Icon, { name: 'comment', size: 11 }),
+          h('span', null, `${t('commentTarget')}：${target.parentName ? `${target.parentName} › ` : ''}${target.nodeName}`),
+          h('button', {
+            type: 'button', className: 'dsh-ds-iconbtn', style: { width: 18, height: 18 },
+            title: t('cancel'), 'aria-label': t('cancel'),
+            onClick: () => store.patch({ commentTarget: null }),
+          }, h(Icon, { name: 'close', size: 10 })),
+        ) : null,
+        h('div', { className: 'dsh-ds-askrow' },
+          h('button', {
+            type: 'button', className: `dsh-ds-askcomment${state.commentPick ? ' on' : ''}`,
+            title: state.commentPick ? t('commentPickActive') : t('commentPick'),
+            'aria-label': t('commentPick'),
+            onClick: () => store.toggleCommentPick(),
+          }, h(Icon, { name: 'comment', size: 15 })),
+          h('div', { className: 'dsh-ds-ask' },
+            h('span', { className: 'dsh-ds-ask-dot', title: meta, 'aria-hidden': true }, 'AI'),
+            h('textarea', {
+              ref: inputRef,
+              className: 'dsh-ds-ask-input', rows: 1, value: state.askDraft,
+              placeholder: state.commentPick ? t('commentPickPlaceholder') : t('askPlaceholder'),
+              title: meta,
+              onChange: (event) => store.patch({ askDraft: event.target.value }),
+              onKeyDown: (event) => {
+                event.stopPropagation()
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  if (state.commentTarget) store.queueRequest()
+                  else store.ask()
+                }
+              },
+            }),
+            h('button', {
+              type: 'button', className: 'dsh-ds-queuebtn', title: t('queueAdd'), 'aria-label': t('queueAdd'),
+              disabled: state.askSending,
+              onClick: () => store.queueRequest(),
+            }, h(Icon, { name: 'plus', size: 15 })),
+            h('button', {
+              type: 'button', className: 'dsh-ds-send', title: t('askSend'),
+              disabled: state.askSending || (!state.askDraft.trim() && queue.length === 0),
+              onClick: () => store.ask(),
+            }, state.askSending ? h('span', { className: 'dsh-ds-spin' }) : h(Icon, { name: 'send', size: 15 })),
+          ),
+        ),
+        queue.length ? h('div', { className: 'dsh-ds-askqueue' },
+          h('div', { className: 'dsh-ds-askqueue-title' },
+            h('span', null, `${t('queueTitle')} · ${queue.length}`),
+            h('span', { className: 'dsh-ds-spacer' }),
+            h('button', { type: 'button', className: 'dsh-ds-mini', title: t('clear'), onClick: () => store.clearComments() },
+              h(Icon, { name: 'trash', size: 11 })),
+          ),
+          ...queue.map((comment, index) => h('div', { key: comment.id, className: 'dsh-ds-askqueue-item' },
+            h('span', { className: 'dsh-ds-askqueue-num' }, String(index + 1)),
+            h('div', { className: 'dsh-ds-askqueue-body' },
+              h('div', { className: 'dsh-ds-askqueue-target' },
+                comment.nodeName
+                  ? (comment.parentName ? `${comment.parentName} › ${comment.nodeName}` : comment.nodeName)
+                  : t('queueNoTarget')),
+              h('div', { className: 'dsh-ds-askqueue-text' }, comment.text),
+            ),
+            h('button', { type: 'button', className: 'dsh-ds-mini', title: t('remove'), onClick: () => store.removeComment(comment.id) },
+              h(Icon, { name: 'close', size: 11 })),
+          )),
+        ) : null,
       )
     }
 
@@ -4389,6 +4769,10 @@ window.__ModuleLoader__.load({
     ]
 
     function SettingsPanel({ store, state, t, onClose }) {
+      const fonts = useSystemFonts()
+      const defaultFont = state.defaultFont || ''
+      const isPreset = FONT_OPTIONS.some(([value]) => value === defaultFont)
+      const isSystem = fonts.families.some((family) => fontStack(family) === defaultFont)
       return h('div', {
         className: 'dsh-ds-modal-backdrop',
         onPointerDown: (event) => { if (event.target === event.currentTarget) onClose() },
@@ -4401,6 +4785,32 @@ window.__ModuleLoader__.load({
             h(IconButton, { icon: 'close', label: t('close'), onClick: onClose }),
           ),
           h('div', { className: 'dsh-ds-modal-body' },
+            h('div', { className: 'dsh-ds-section-title' }, t('defaultFont')),
+            h('select', {
+              className: 'dsh-ds-input',
+              value: defaultFont,
+              'aria-label': t('defaultFont'),
+              onChange: (event) => {
+                const value = event.target.value
+                if (value === '__custom__') {
+                  const typed = window.prompt(t('fontInputHint'), familyOfFontStack(defaultFont) || '')
+                  if (typed && typed.trim()) store.setDefaultFont(fontStack(typed.trim()))
+                  return
+                }
+                store.setDefaultFont(value)
+              },
+            },
+              FONT_OPTIONS.map(([value, label]) => h('option', { key: value || 'default', value }, label)),
+              fonts.families.length
+                ? h('optgroup', { label: t('systemFonts') },
+                  ...fonts.families.map((family) => h('option', { key: family, value: fontStack(family) }, family)))
+                : null,
+              defaultFont && !isPreset && !isSystem
+                ? h('option', { value: defaultFont }, familyOfFontStack(defaultFont) || defaultFont)
+                : null,
+              h('option', { value: '__custom__' }, t('fontCustomOption')),
+            ),
+            h('div', { className: 'dsh-ds-muted', style: { fontSize: 10, lineHeight: 1.5 } }, t('defaultFontHint')),
             h('div', { className: 'dsh-ds-section-title' }, t('about')),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
               h('span', { style: { color: 'var(--ds-accent)' } }, h(DesignerMark, { size: 34 })),
@@ -4593,7 +5003,11 @@ window.__ModuleLoader__.load({
               event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0)
             return
           }
-          const tools = { v: 'select', f: 'frame', r: 'rect', o: 'ellipse', t: 'text', i: 'image', h: 'hand', c: 'comment' }
+        if (!mod && event.key.toLowerCase() === 'c') {
+          store.toggleCommentPick()
+          return
+        }
+        const tools = { v: 'select', f: 'frame', r: 'rect', o: 'ellipse', t: 'text', i: 'image', h: 'hand' }
           if (!mod && tools[event.key.toLowerCase()]) store.setTool(tools[event.key.toLowerCase()])
         }
         const onKeyUp = (event) => {
@@ -4711,6 +5125,8 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
+      /** Test seam: lets Node tests exercise the editor store without React. */
+      __test: { EditorStore },
       apply(ctx) {
         const NS = 'designer'
         const id = '@local/dsh-design-studio'
