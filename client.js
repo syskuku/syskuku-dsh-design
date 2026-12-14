@@ -100,6 +100,11 @@ window.__ModuleLoader__.load({
       remove: '删除',
       forward: '上移一层',
       backward: '下移一层',
+      hierarchy: '层级',
+      parentLayer: '父级容器',
+      rootCanvas: '画布顶层（最外层）',
+      outdent: '移出当前父级',
+      layerDropHint: '拖动图层可调整顺序；拖到画板或组合上可移入其中',
       alignLeft: '左对齐',
       alignCenter: '水平居中',
       alignRight: '右对齐',
@@ -288,6 +293,11 @@ window.__ModuleLoader__.load({
       remove: 'Delete',
       forward: 'Bring forward',
       backward: 'Send backward',
+      hierarchy: 'Hierarchy',
+      parentLayer: 'Parent container',
+      rootCanvas: 'Canvas root (top level)',
+      outdent: 'Move out of parent',
+      layerDropHint: 'Drag layers to reorder; drop onto a frame or group to move inside it',
       alignLeft: 'Align left',
       alignCenter: 'Align center',
       alignRight: 'Align right',
@@ -535,6 +545,123 @@ window.__ModuleLoader__.load({
 
     function absoluteOf(nodes, id) {
       return absoluteMap(nodes)[id]
+    }
+
+    function isContainer(node) {
+      return Boolean(node) && (node.type === 'frame' || node.type === 'group')
+    }
+
+    /** Remove every id anywhere in the tree (frames and groups both recurse). */
+    function removeNodesByIds(nodes, ids) {
+      let changed = false
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        if (ids.has(nodes[i].id)) {
+          nodes.splice(i, 1)
+          changed = true
+        } else if (isContainer(nodes[i]) && removeNodesByIds(nodes[i].children, ids)) {
+          changed = true
+        }
+      }
+      return changed
+    }
+
+    /** A group that lost all of its children would become an invisible trap; drop it. */
+    function pruneEmptyGroups(nodes) {
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        const node = nodes[i]
+        if (!isContainer(node)) continue
+        pruneEmptyGroups(node.children)
+        if (node.type === 'group' && node.children.length === 0) nodes.splice(i, 1)
+      }
+    }
+
+    function collectIds(node, into = new Set()) {
+      into.add(node.id)
+      if (isContainer(node)) for (const child of node.children) collectIds(child, into)
+      return into
+    }
+
+    /** Re-fit group bounds to their children without moving anything on screen. */
+    function fitGroupsBottomUp(nodes) {
+      for (const node of nodes) {
+        if (!isContainer(node)) continue
+        fitGroupsBottomUp(node.children)
+        if (node.type !== 'group' || node.children.length === 0) continue
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        for (const child of node.children) {
+          minX = Math.min(minX, child.x)
+          minY = Math.min(minY, child.y)
+          maxX = Math.max(maxX, child.x + child.w)
+          maxY = Math.max(maxY, child.y + child.h)
+        }
+        for (const child of node.children) {
+          child.x -= minX
+          child.y -= minY
+        }
+        node.x += minX
+        node.y += minY
+        node.w = Math.max(1, Math.round(maxX - minX))
+        node.h = Math.max(1, Math.round(maxY - minY))
+      }
+    }
+
+    /**
+     * Move one node under another frame/group (or the canvas root when parentId is null),
+     * keeping its on-screen position. Returns false when the move is impossible.
+     */
+    function reparentNode(nodes, id, parentId) {
+      const found = findNode(nodes, id)
+      if (!found) return false
+      let target = null
+      if (parentId) {
+        target = findNode(nodes, parentId)
+        if (!target || !isContainer(target.node)) return false
+        if (parentId === id || collectIds(found.node).has(parentId)) return false
+        if (found.parent && found.parent.id === parentId) return false
+      } else if (!found.parent) {
+        return false
+      }
+      const abs = absoluteOf(nodes, id)
+      const parentAbs = target ? absoluteOf(nodes, parentId) : { x: 0, y: 0 }
+      found.siblings.splice(found.index, 1)
+      found.node.x = Math.round(abs.x - parentAbs.x)
+      found.node.y = Math.round(abs.y - parentAbs.y)
+      if (target) target.node.children.push(found.node)
+      else nodes.push(found.node)
+      return true
+    }
+
+    /**
+     * Move a dropped layer relative to a target row:
+     *  - 'inside': append to that frame/group's children (top of its stack)
+     *  - 'before' / 'after': become a sibling right above / below the target row
+     */
+    function dropLayerNode(nodes, dragId, targetId, position) {
+      if (!dragId || !targetId || dragId === targetId) return false
+      const source = findNode(nodes, dragId)
+      const target = findNode(nodes, targetId)
+      if (!source || !target) return false
+      if (collectIds(source.node).has(targetId)) return false
+      if (position === 'inside') {
+        if (!isContainer(target.node)) return false
+        return reparentNode(nodes, dragId, targetId)
+      }
+      const targetParentId = target.parent ? target.parent.id : null
+      if (targetParentId === dragId) return false
+      const abs = absoluteOf(nodes, dragId)
+      const parentAbs = target.parent ? absoluteOf(nodes, targetParentId) : { x: 0, y: 0 }
+      source.siblings.splice(source.index, 1)
+      const after = findNode(nodes, targetId)
+      if (!after) return false
+      // The layer panel lists the top-most layer first, and the array is drawn bottom → top.
+      const at = after.index + (position === 'before' ? 1 : 0)
+      source.node.x = Math.round(abs.x - parentAbs.x)
+      source.node.y = Math.round(abs.y - parentAbs.y)
+      after.siblings.splice(at, 0, source.node)
+      return true
     }
 
     function docBBox(doc) {
@@ -922,7 +1049,7 @@ window.__ModuleLoader__.load({
           for (const value of [node.fill, node.color, node.stroke]) {
             if (typeof value === 'string' && value.startsWith('#')) colors.add(value)
           }
-          if (node.type === 'frame') visit(node.children)
+          if (node.type === 'frame' || node.type === 'group') visit(node.children)
         }
       }
       visit(doc.nodes)
@@ -1022,6 +1149,8 @@ window.__ModuleLoader__.load({
           panelTab: 'properties',
           editingId: null,
           renamingId: null,
+          draggingLayer: null,
+          dropTarget: null,
           collapsed: {},
           history: { past: [], future: [] },
           dirty: false,
@@ -1454,13 +1583,10 @@ window.__ModuleLoader__.load({
         const ids = new Set(this.state.selection)
         if (!ids.size) return
         this.commit((doc) => {
-          const remove = (list) => {
-            for (let i = list.length - 1; i >= 0; i -= 1) {
-              if (ids.has(list[i].id)) list.splice(i, 1)
-              else if (list[i].type === 'frame') remove(list[i].children)
-            }
+          if (removeNodesByIds(doc.nodes, ids)) {
+            pruneEmptyGroups(doc.nodes)
+            fitGroupsBottomUp(doc.nodes)
           }
-          remove(doc.nodes)
         })
         this.patch({ selection: [] })
       }
@@ -1472,7 +1598,7 @@ window.__ModuleLoader__.load({
         this.commit((doc) => {
           const copyIds = (node) => {
             node.id = newId(node.type)
-            if (node.type === 'frame') node.children.forEach(copyIds)
+            if (node.type === 'frame' || node.type === 'group') node.children.forEach(copyIds)
           }
           for (const id of ids) {
             const found = findNode(doc.nodes, id)
@@ -1501,6 +1627,54 @@ window.__ModuleLoader__.load({
             found.siblings.splice(target, 0, node)
           }
         })
+      }
+
+      /** Move the selected layers into another container (null = canvas root). */
+      reparentSelection(parentId) {
+        const ids = this.state.selection.slice()
+        if (!ids.length) return
+        this.commit((doc) => {
+          let changed = false
+          for (const id of ids) {
+            if (reparentNode(doc.nodes, id, parentId || null)) changed = true
+          }
+          if (changed) fitGroupsBottomUp(doc.nodes)
+        })
+      }
+
+      /** Move the selected layers out to their parent's parent (a group's sibling level). */
+      moveOutSelection() {
+        const ids = this.state.selection.slice()
+        if (!ids.length) return
+        this.commit((doc) => {
+          for (const id of ids) {
+            const found = findNode(doc.nodes, id)
+            if (!found || !found.parent) continue
+            const parentFound = findNode(doc.nodes, found.parent.id)
+            const grandParentId = parentFound && parentFound.parent ? parentFound.parent.id : null
+            reparentNode(doc.nodes, id, grandParentId)
+          }
+          fitGroupsBottomUp(doc.nodes)
+        })
+      }
+
+      /** Layer-panel drag & drop: reorder or move into a frame / group. */
+      dropLayer(dragId, targetId, position) {
+        if (!dragId || !targetId) return
+        this.commit((doc) => {
+          if (!dropLayerNode(doc.nodes, dragId, targetId, position)) return
+          fitGroupsBottomUp(doc.nodes)
+        })
+        this.patch({ draggingLayer: null, dropTarget: null })
+      }
+
+      /** Drop on the panel background: move the layer to the canvas root. */
+      dropLayerToRoot(dragId) {
+        if (!dragId) return
+        this.commit((doc) => {
+          if (reparentNode(doc.nodes, dragId, null)) fitGroupsBottomUp(doc.nodes)
+        })
+        this.patch({ draggingLayer: null, dropTarget: null })
       }
 
       alignSelection(edge) {
@@ -2491,6 +2665,14 @@ window.__ModuleLoader__.load({
       }
       .dsh-ds-layer:hover { background: var(--ds-panel-2); }
       .dsh-ds-layer.selected { background: color-mix(in srgb, var(--ds-accent) 14%, transparent); }
+      .dsh-ds-layer.drop-inside { background: color-mix(in srgb, var(--ds-accent) 24%, transparent); box-shadow: inset 0 0 0 1px var(--ds-accent); }
+      .dsh-ds-layer.drop-before { box-shadow: inset 0 2px 0 var(--ds-accent); }
+      .dsh-ds-layer.drop-after { box-shadow: inset 0 -2px 0 var(--ds-accent); }
+      .dsh-ds-droproot {
+        margin: 4px 8px 10px; padding: 6px 8px; border: 1px dashed var(--ds-line); border-radius: 6px;
+        font-size: 11px; color: var(--ds-muted); text-align: center; line-height: 1.5;
+      }
+      .dsh-ds-droproot.active { border-color: var(--ds-accent); color: var(--ds-text); }
       .dsh-ds-layer-caret {
         width: 16px; height: 18px; display: inline-flex; align-items: center; justify-content: center;
         border: 0; background: transparent; color: var(--ds-muted); padding: 0; cursor: pointer;
@@ -3344,10 +3526,50 @@ window.__ModuleLoader__.load({
     function LayerRow({ store, state, node, depth, t }) {
       const selected = state.selection.includes(node.id)
       const collapsed = !!state.collapsed[node.id]
+      const drop = state.dropTarget && state.dropTarget.id === node.id ? state.dropTarget.position : null
       const row = h('div', {
         key: node.id,
-        className: `dsh-ds-layer${selected ? ' selected' : ''}`,
+        className: `dsh-ds-layer${selected ? ' selected' : ''}${drop ? ` drop-${drop}` : ''}`,
         style: { paddingLeft: 4 + depth * 11 },
+        draggable: state.renamingId !== node.id,
+        onDragStart: (event) => {
+          event.stopPropagation()
+          try {
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData('text/plain', node.id)
+          } catch { /* some engines limit dataTransfer */ }
+          store.patch({ draggingLayer: node.id, dropTarget: null })
+        },
+        onDragEnd: () => {
+          if (store.state.draggingLayer || store.state.dropTarget) store.patch({ draggingLayer: null, dropTarget: null })
+        },
+        onDragOver: (event) => {
+          const dragId = state.draggingLayer
+          if (!dragId || dragId === node.id) return
+          event.preventDefault()
+          try { event.dataTransfer.dropEffect = 'move' } catch { /* ignore */ }
+          const rect = event.currentTarget.getBoundingClientRect()
+          const ratio = (event.clientY - rect.top) / Math.max(1, rect.height)
+          const inside = isContainer(node) && ratio > 0.3 && ratio < 0.7
+          const position = inside ? 'inside' : ratio < 0.5 ? 'before' : 'after'
+          const previous = state.dropTarget
+          if (!previous || previous.id !== node.id || previous.position !== position) {
+            store.patch({ dropTarget: { id: node.id, position } })
+          }
+        },
+        onDragLeave: (event) => {
+          const next = event.relatedTarget
+          if (next && event.currentTarget.contains(next)) return
+          if (store.state.dropTarget && store.state.dropTarget.id === node.id) store.patch({ dropTarget: null })
+        },
+        onDrop: (event) => {
+          event.preventDefault()
+          const dragId = state.draggingLayer
+          const target = state.dropTarget && state.dropTarget.id === node.id ? state.dropTarget : null
+          const position = target ? target.position : (isContainer(node) ? 'inside' : 'before')
+          if (dragId) store.dropLayer(dragId, node.id, position)
+          else store.patch({ draggingLayer: null, dropTarget: null })
+        },
         onClick: (event) => {
           if (event.shiftKey || event.ctrlKey || event.metaKey) store.toggleSelection(node.id)
           else store.setSelection([node.id])
@@ -3417,6 +3639,14 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'dsh-ds-scroll' },
           h('div', { className: 'dsh-ds-layers' }, rows.length ? rows : h('div', { className: 'dsh-ds-muted', style: { padding: '10px 12px' } }, t('noLayers'))),
+          h('div', {
+            className: `dsh-ds-droproot${state.draggingLayer ? ' active' : ''}`,
+            onDragOver: (event) => { if (state.draggingLayer) event.preventDefault() },
+            onDrop: (event) => {
+              event.preventDefault()
+              if (state.draggingLayer) store.dropLayerToRoot(state.draggingLayer)
+            },
+          }, state.draggingLayer ? t('rootCanvas') : t('layerDropHint')),
         ),
       )
     }
@@ -3567,6 +3797,13 @@ window.__ModuleLoader__.load({
     function NodeInspector({ store, state, t, node }) {
       const update = (patch) => store.mutateNode(node.id, patch)
       const fileRef = useRef(null)
+      const located = findNode(state.doc.nodes, node.id)
+      const parentNode = located && located.parent ? located.parent : null
+      const blockedIds = collectIds(node)
+      const containerOptions = []
+      walk(state.doc.nodes, (candidate) => {
+        if (isContainer(candidate) && !blockedIds.has(candidate.id)) containerOptions.push(candidate)
+      })
       const [customFont, setCustomFont] = useState(node.fontFamily || '')
       const fontRegistry = useSystemFonts()
       const systemFonts = fontRegistry.families
@@ -3607,6 +3844,24 @@ window.__ModuleLoader__.load({
               onClick: () => update({ locked: !node.locked }),
             }, h(Icon, { name: node.locked ? 'lock' : 'unlock', size: 14 })),
           ),
+        ),
+        h('div', { className: 'dsh-ds-section' },
+          h('div', { className: 'dsh-ds-section-title' }, t('hierarchy')),
+          h('div', { className: 'dsh-ds-field' },
+            h('span', null, t('parentLayer')),
+            h('select', {
+              className: 'dsh-ds-input',
+              value: parentNode ? parentNode.id : '',
+              onChange: (event) => store.reparentSelection(event.target.value || null),
+            },
+              h('option', { value: '' }, t('rootCanvas')),
+              ...containerOptions.map((candidate) => h('option', { key: candidate.id, value: candidate.id },
+                `${candidate.type === 'frame' ? t('frame') : t('group')} · ${candidate.name}`)),
+            ),
+          ),
+          parentNode ? h('div', { className: 'dsh-ds-actions' },
+            h('button', { type: 'button', className: 'dsh-ds-btn', onClick: () => store.moveOutSelection() }, t('outdent')),
+          ) : null,
         ),
         h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-section-title' }, t('position')),
