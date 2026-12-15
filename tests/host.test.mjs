@@ -165,6 +165,19 @@ test('host routes, agent handoff, and designer tool', async () => {
     assert.match(designSent, /【最新 design\.md】/)
     assert.match(designSent, /最新设计系统/)
     assert.match(designSent, /primary #ff7429/)
+
+    followups.length = 0
+    state = await call(route, 'POST', '/dsh-designer/ask', {
+      sessionId: 's1',
+      prompt: '请根据我的设计要求和当前画布，生成一份可直接执行的 design.md 设计系统。',
+      selectionIds: [],
+      mode: 'design-system',
+      brief: '- 刚写完还没保存的要求：主色用橙色',
+    })
+    assert.equal(state.body.ok, true)
+    const briefSent = followups[0].content[0].text
+    assert.match(briefSent, /刚写完还没保存的要求：主色用橙色/)
+    assert.match(briefSent, /design\.md（当前设计系统/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

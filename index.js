@@ -432,6 +432,11 @@ export function apply(ctx, config = {}) {
           if (prompt.length > 8000) throw new DesignerError('invalid-prompt', '提问内容过长（最多 8000 字）')
           const { agent, cwd } = locate(body.sessionId)
           const doc = await store.load(cwd)
+          const mode = typeof body.mode === 'string' ? body.mode : undefined
+          const briefOverride = mode === 'design-system' && typeof body.brief === 'string'
+            ? { ...(doc.brief || {}), text: body.brief }
+            : doc.brief
+          const docForAsk = briefOverride !== doc.brief ? { ...doc, brief: briefOverride } : doc
           const ids = Array.isArray(body.selectionIds) ? body.selectionIds.filter((id) => typeof id === 'string').slice(0, 50) : []
           const selected = selectionText(doc, ids)
           const comments = Array.isArray(body.comments)
@@ -450,7 +455,7 @@ export function apply(ctx, config = {}) {
             ].join('\n')
             : ''
           const designMd = typeof body.designMd === 'string' ? body.designMd.trim().slice(0, 60000) : ''
-          const parts = [askText(doc, cwd, selected, prompt, typeof body.mode === 'string' ? body.mode : undefined)]
+          const parts = [askText(docForAsk, cwd, selected, prompt, mode)]
           if (designMd) parts.push(`【最新 design.md】\n${designMd}`)
           if (commentText) parts.push(commentText)
           agent.followup({
