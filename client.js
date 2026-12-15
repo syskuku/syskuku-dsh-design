@@ -4171,7 +4171,8 @@ window.__ModuleLoader__.load({
           whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflow: 'hidden',
         })
       } else if (node.type === 'image') {
-        Object.assign(style, { background: '#e8ebf0', borderRadius: node.radius || 0, overflow: 'hidden' })
+        // No placeholder background behind real images: transparent PNG/SVG icons must stay transparent.
+        Object.assign(style, { background: 'transparent', borderRadius: node.radius || 0, overflow: 'hidden' })
       }
       const label = node.type === 'frame' && abs ? h('div', {
         key: 'label', className: 'dsh-ds-frame-label',
