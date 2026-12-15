@@ -31,8 +31,8 @@ const transparentStart = source.indexOf('    /** A fill that should export/rende
 const transparentEnd = source.indexOf('    function escapeXml(value) {')
 assert.ok(transparentStart > 0 && transparentEnd > transparentStart, 'transparent helper is present')
 const isTransparentFill = new Function(`${source.slice(transparentStart, transparentEnd)}\nreturn isTransparentFill`)()
-const factory = new Function('docBBox', 'Blob', 'TextEncoder', 'familyOfFontStack', 'SYSTEM_FONTS', 'isTransparentFill', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore }`)
-const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore } = factory(docBBox, Blob, TextEncoder, familyOfFontStack, SYSTEM_FONTS, isTransparentFill)
+const factory = new Function('docBBox', 'Blob', 'TextEncoder', 'familyOfFontStack', 'SYSTEM_FONTS', 'isTransparentFill', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore, pdfFromJpegPages }`)
+const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore, pdfFromJpegPages } = factory(docBBox, Blob, TextEncoder, familyOfFontStack, SYSTEM_FONTS, isTransparentFill)
 
 const doc = {
   schema: 1,
@@ -98,6 +98,34 @@ test('transparent frame/rect fills export as truly transparent in SVG and HTML',
   const html = docToHtml(seeThrough)
   assert.ok(!html.includes('background:#ffffff'), 'transparent frame has no background in HTML')
   assert.ok(!html.includes('background:#ff7429'), 'transparent rect has no background in HTML')
+})
+
+test('PDF export builder makes one JPEG page per artboard with a valid xref', () => {
+  const jpegA = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x50, 0x41, 0xff, 0xd9])
+  const jpegB = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x01, 0x02, 0xff, 0xd9])
+  const pdf = pdfFromJpegPages([
+    { jpeg: jpegA, width: 585, height: 1266, pageWidth: 292.5, pageHeight: 633 },
+    { jpeg: jpegB, width: 585, height: 1266, pageWidth: 292.5, pageHeight: 633 },
+  ])
+  const text = new TextDecoder('latin1').decode(pdf)
+  assert.match(text, /^%PDF-1\.4\n/)
+  assert.match(text, /\/Type \/Catalog/)
+  assert.match(text, /\/Type \/Pages \/Kids \[3 0 R 6 0 R\] \/Count 2/)
+  assert.match(text, /\/Type \/Page /)
+  assert.match(text, /\/Filter \/DCTDecode/)
+  assert.match(text, /\/Width 585 \/Height 1266/)
+  assert.match(text, /startxref\n(\d+)\n%%EOF/)
+  const xrefOffset = Number(/startxref\n(\d+)\n%%EOF/.exec(text)[1])
+  assert.equal(text.slice(xrefOffset, xrefOffset + 4), 'xref')
+  // every xref in-use entry points at the matching "N 0 obj"
+  const entries = [...text.slice(xrefOffset).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]))
+  assert.equal(entries.length, 8)
+  entries.forEach((offset, index) => {
+    assert.equal(text.slice(offset, offset + 6 + String(index + 1).length), `${index + 1} 0 obj`)
+  })
+  // JPEG bytes are embedded unchanged
+  assert.ok(text.includes('\xff\xd8\xff\xe0'))
+  assert.ok(text.includes('\xff\xd8\xff\xe1'))
 })
 
 test('zip export writes a valid store-only zip with the expected entries', async () => {

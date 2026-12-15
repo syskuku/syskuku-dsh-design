@@ -80,6 +80,9 @@ window.__ModuleLoader__.load({
       exportJson: '下载 JSON',
       exportSvg: '下载 SVG',
       exportPng: '下载 PNG',
+      exportPdf: '下载 PDF',
+      pdfExported: '已导出 PDF（{n} 页）',
+      exportPdfFail: '导出 PDF 失败',
       copyJson: '复制 JSON',
       doc: '设计稿',
       untitled: '未命名设计',
@@ -301,6 +304,9 @@ window.__ModuleLoader__.load({
       exportJson: 'Download JSON',
       exportSvg: 'Download SVG',
       exportPng: 'Download PNG',
+      exportPdf: 'Download PDF',
+      pdfExported: 'Exported PDF ({n} pages)',
+      exportPdfFail: 'Could not export PDF',
       copyJson: 'Copy JSON',
       doc: 'Design',
       untitled: 'Untitled design',
@@ -1178,6 +1184,91 @@ window.__ModuleLoader__.load({
       endView.setUint32(16, offset, true)
       endView.setUint16(20, 0, true)
       return new Blob([...local, ...directory, end], { type: 'application/zip' })
+    }
+
+    /** Build a minimal PDF: one page per JPEG image (DCTDecode), rasterized at export time. */
+    function pdfFromJpegPages(pages) {
+      if (!Array.isArray(pages) || pages.length === 0) throw new Error('pdf needs at least one page')
+      const encoder = new TextEncoder()
+      const total = 2 + pages.length * 3
+      const offsets = new Array(total + 1).fill(0)
+      const parts = []
+      let length = 0
+      const write = (chunk) => {
+        const bytes = typeof chunk === 'string' ? encoder.encode(chunk) : chunk
+        parts.push(bytes)
+        length += bytes.length
+      }
+      const writeObject = (id, chunks) => {
+        offsets[id] = length
+        write(`${id} 0 obj\n`)
+        for (const chunk of chunks) write(chunk)
+        write('\nendobj\n')
+      }
+      write('%PDF-1.4\n')
+      writeObject(1, ['<< /Type /Catalog /Pages 2 0 R >>'])
+      const kids = pages.map((_, index) => `${3 + index * 3} 0 R`)
+      writeObject(2, [`<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages.length} >>`])
+      pages.forEach((page, index) => {
+        const pageId = 3 + index * 3
+        const contentId = pageId + 1
+        const imageId = pageId + 2
+        const commands = encoder.encode(`q\n${page.pageWidth} 0 0 ${page.pageHeight} 0 0 cm\n/Im0 Do\nQ\n`)
+        writeObject(pageId, [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.pageWidth} ${page.pageHeight}] /Resources << /XObject << /Im0 ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`])
+        writeObject(contentId, [`<< /Length ${commands.length} >>\nstream\n`, commands, '\nendstream'])
+        writeObject(imageId, [`<< /Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${page.jpeg.length} >>\nstream\n`, page.jpeg, '\nendstream'])
+      })
+      const xrefOffset = length
+      let xref = `xref\n0 ${total + 1}\n0000000000 65535 f \n`
+      for (let id = 1; id <= total; id += 1) {
+        xref += `${String(offsets[id]).padStart(10, '0')} 00000 n \n`
+      }
+      write(xref)
+      write(`trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`)
+      const output = new Uint8Array(length)
+      let cursor = 0
+      for (const part of parts) { output.set(part, cursor); cursor += part.length }
+      return output
+    }
+
+    /** Rasterize a document's SVG rendering into a JPEG page (white paper background). */
+    function rasterizeDocToJpeg(doc, scale = 1.5) {
+      return new Promise((resolve, reject) => {
+        const svg = docToSvg(doc)
+        const box = docBBox(doc) || { x: 0, y: 0, w: 800, h: 600 }
+        const width = Math.max(1, Math.ceil((box.w + 48) * scale))
+        const height = Math.max(1, Math.ceil((box.h + 48) * scale))
+        const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+        const image = new Image()
+        image.onload = () => {
+          try {
+            const canvas = document.createElement('canvas')
+            canvas.width = width
+            canvas.height = height
+            const context = canvas.getContext('2d')
+            if (!context) throw new Error('canvas unavailable')
+            context.fillStyle = '#ffffff'
+            context.fillRect(0, 0, width, height)
+            context.drawImage(image, 0, 0, width, height)
+            URL.revokeObjectURL(url)
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.92)
+            const jpeg = bytesFromBase64(dataUrl.slice(dataUrl.indexOf(',') + 1))
+            resolve({
+              jpeg, width, height,
+              pageWidth: Math.round((box.w + 48) * 0.75 * 100) / 100,
+              pageHeight: Math.round((box.h + 48) * 0.75 * 100) / 100,
+            })
+          } catch (error) {
+            URL.revokeObjectURL(url)
+            reject(error)
+          }
+        }
+        image.onerror = () => {
+          URL.revokeObjectURL(url)
+          reject(new Error('svg raster failed'))
+        }
+        image.src = url
+      })
     }
 
     const DESIGN_FORMAT = 'dsh-design'
@@ -3133,6 +3224,31 @@ window.__ModuleLoader__.load({
         image.src = url
       }
 
+      /** Export PDF: one page per visible frame (raster, white page background). */
+      async exportPdf(doc = this.state.doc, name = this.safeName()) {
+        if (!doc) return
+        try {
+          const frames = doc.nodes.filter((node) => node.type === 'frame' && node.visible !== false)
+          const sources = frames.length
+            ? frames.map((frame) => {
+              const sub = clone(doc)
+              syncActivePage(sub)
+              sub.nodes = [clone(frame)]
+              sub.pages = [{ id: sub.activePageId, name: frame.name || '画板', nodes: sub.nodes }]
+              sub.title = frame.name || doc.title || '画板'
+              return sub
+            })
+            : [doc]
+          const pages = []
+          for (const source of sources) pages.push(await rasterizeDocToJpeg(source, 1.5))
+          const pdf = pdfFromJpegPages(pages)
+          downloadBlob(`${name}.pdf`, new Blob([pdf], { type: 'application/pdf' }))
+          this.toast(this.t('pdfExported', { n: pages.length }), 'ok')
+        } catch (error) {
+          this.toast(`${this.t('exportPdfFail')}: ${error.message}`, 'error')
+        }
+      }
+
       /** A one-frame document used by the per-artboard export button. */
       artboardDoc(frameId) {
         const doc = this.state.doc
@@ -3147,7 +3263,7 @@ window.__ModuleLoader__.load({
         return sub
       }
 
-      /** Export just one artboard (frame) as html / zip / svg / png / json. */
+      /** Export just one artboard (frame) as html / zip / svg / png / pdf / json. */
       exportArtboard(frameId, format) {
         const doc = this.artboardDoc(frameId)
         if (!doc) return
@@ -3158,6 +3274,7 @@ window.__ModuleLoader__.load({
         if (format === 'zip') return this.exportZip(doc, name)
         if (format === 'svg') return this.exportSvg(doc, name)
         if (format === 'png') return this.exportPng(doc, name)
+        if (format === 'pdf') return this.exportPdf(doc, name)
         if (format === 'json') {
           downloadBlob(`${name}.json`, new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }))
         }
@@ -4257,6 +4374,7 @@ window.__ModuleLoader__.load({
         { id: 'remove', icon: 'trash', title: '删除', danger: true, onClick: () => store.deleteSelection() },
         { id: 'layers', icon: 'layers', title: t('layers'), onClick: () => store.openPanel('layers') },
         { id: 'props', icon: 'props', title: t('properties'), onClick: () => store.openPanel('properties') },
+        { id: 'comment', icon: 'comment', title: t('comment'), onClick: () => store.toggleCommentPick() },
       ].filter(Boolean)
       return h(React.Fragment, null,
         h('div', {
@@ -4361,7 +4479,7 @@ window.__ModuleLoader__.load({
             },
           }, h(Icon, { name: 'download', size: 13 })),
           open ? h('div', { className: 'dsh-ds-frame-export-menu', onPointerDown: (event) => event.stopPropagation() },
-            ...['html', 'zip', 'png', 'svg', 'json'].map((format) => h('button', {
+            ...['html', 'zip', 'png', 'pdf', 'svg', 'json'].map((format) => h('button', {
               key: format, type: 'button',
               onClick: () => { store.exportArtboard(frame.id, format); store.patch({ frameExportId: null }) },
             }, format.toUpperCase())),
@@ -5753,6 +5871,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', onClick: () => { store.exportJson(); store.patch({ exportOpen: false }) } }, t('exportJson')),
           h('button', { type: 'button', onClick: () => { store.exportSvg(); store.patch({ exportOpen: false }) } }, t('exportSvg')),
           h('button', { type: 'button', onClick: () => { store.exportPng(); store.patch({ exportOpen: false }) } }, t('exportPng')),
+          h('button', { type: 'button', onClick: () => { store.exportPdf(); store.patch({ exportOpen: false }) } }, t('exportPdf')),
           h('button', { type: 'button', onClick: () => { store.copyJson(); store.patch({ exportOpen: false }) } }, t('copyJson')),
         ) : null,
         content,
