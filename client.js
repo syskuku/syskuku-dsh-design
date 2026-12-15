@@ -91,6 +91,7 @@ window.__ModuleLoader__.load({
       w: '宽',
       h: '高',
       fill: '填充',
+      transparentFill: '透明',
       stroke: '描边',
       radius: '圆角',
       opacity: '不透明度',
@@ -311,6 +312,7 @@ window.__ModuleLoader__.load({
       w: 'W',
       h: 'H',
       fill: 'Fill',
+      transparentFill: 'Transparent',
       stroke: 'Stroke',
       radius: 'Radius',
       opacity: 'Opacity',
@@ -917,6 +919,20 @@ window.__ModuleLoader__.load({
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
     }
 
+    /** A fill that should export/render as fully transparent. */
+    function isTransparentFill(value) {
+      const v = String(value ?? '').trim().toLowerCase()
+      if (v === 'transparent' || v === 'none') return true
+      if (/^#[0-9a-f]{8}$/.test(v)) return v.slice(7) === '00'
+      if (/^#[0-9a-f]{4}$/.test(v)) return v.endsWith('0')
+      const rgba = /^rgba?\(([^)]+)\)$/.exec(v)
+      if (rgba) {
+        const parts = rgba[1].split(/[,\s/]+/).filter(Boolean)
+        if (parts.length === 4 && Number(parts[3]) === 0) return true
+      }
+      return false
+    }
+
     function escapeXml(value) {
       return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -941,7 +957,9 @@ window.__ModuleLoader__.load({
         const open = `<g transform="${transform}"${opacity < 1 ? ` opacity="${opacity}"` : ''}>`
         if (node.type === 'frame') {
           parts.push(open)
-          parts.push(`<rect x="0" y="0" width="${node.w}" height="${node.h}" rx="${node.radius || 0}" fill="${escapeXml(node.fill || '#ffffff')}"/>`)
+          if (!isTransparentFill(node.fill)) {
+            parts.push(`<rect x="0" y="0" width="${node.w}" height="${node.h}" rx="${node.radius || 0}" fill="${escapeXml(node.fill || '#ffffff')}"/>`)
+          }
           const clip = node.clip === false ? '' : ` clip-path="url(#clip${clipIndex})"`
           if (node.clip !== false) {
             parts.push(`<defs><clipPath id="clip${clipIndex}"><rect x="0" y="0" width="${node.w}" height="${node.h}" rx="${node.radius || 0}"/></clipPath></defs>`)
@@ -967,7 +985,8 @@ window.__ModuleLoader__.load({
           parts.push('</text></g>')
         } else if (node.type === 'ellipse') {
           parts.push(open)
-          parts.push(`<ellipse cx="${node.w / 2}" cy="${node.h / 2}" rx="${node.w / 2}" ry="${node.h / 2}" fill="${escapeXml(node.fill || '#d7dce5')}"${node.stroke ? ` stroke="${escapeXml(node.stroke)}" stroke-width="${node.strokeWidth || 1}"` : ''}/>`)
+          const fill = isTransparentFill(node.fill) ? 'none' : escapeXml(node.fill || '#d7dce5')
+          parts.push(`<ellipse cx="${node.w / 2}" cy="${node.h / 2}" rx="${node.w / 2}" ry="${node.h / 2}" fill="${fill}"${node.stroke ? ` stroke="${escapeXml(node.stroke)}" stroke-width="${node.strokeWidth || 1}"` : ''}/>`)
           parts.push('</g>')
         } else if (node.type === 'image') {
           parts.push(open)
@@ -976,7 +995,8 @@ window.__ModuleLoader__.load({
           parts.push('</g>')
         } else {
           parts.push(open)
-          parts.push(`<rect x="0" y="0" width="${node.w}" height="${node.h}" rx="${node.radius || 0}" fill="${escapeXml(node.fill || '#d7dce5')}"${node.stroke ? ` stroke="${escapeXml(node.stroke)}" stroke-width="${node.strokeWidth || 1}"` : ''}/>`)
+          const fill = isTransparentFill(node.fill) ? 'none' : escapeXml(node.fill || '#d7dce5')
+          parts.push(`<rect x="0" y="0" width="${node.w}" height="${node.h}" rx="${node.radius || 0}" fill="${fill}"${node.stroke ? ` stroke="${escapeXml(node.stroke)}" stroke-width="${node.strokeWidth || 1}"` : ''}/>`)
           parts.push('</g>')
         }
       }
@@ -1008,7 +1028,8 @@ window.__ModuleLoader__.load({
         if (node.rotation) style += `transform:rotate(${node.rotation}deg);`
         let inner = ''
         if (node.type === 'frame') {
-          style += `background:${node.fill || '#fff'};border-radius:${node.radius || 0}px;overflow:${node.clip === false ? 'visible' : 'hidden'};`
+          if (!isTransparentFill(node.fill)) style += `background:${node.fill || '#fff'};`
+          style += `border-radius:${node.radius || 0}px;overflow:${node.clip === false ? 'visible' : 'hidden'};`
           if (node.shadow) style += 'box-shadow:0 12px 30px rgba(15,23,42,.12);'
           // Children are absolute-positioned inside this node's div, so their coordinates
           // are local to the parent — no canvas padding / bbox origin may leak in.
@@ -1023,10 +1044,12 @@ window.__ModuleLoader__.load({
           style += `overflow:hidden;border-radius:${node.radius || 0}px;`
           if (node.src) inner = `<img src="${escapeHtml(node.src)}" style="display:block;width:100%;height:100%;object-fit:${node.fit || 'cover'};">`
         } else if (node.type === 'ellipse') {
-          style += `background:${node.fill || '#d7dce5'};border-radius:50%;`
+          if (!isTransparentFill(node.fill)) style += `background:${node.fill || '#d7dce5'};`
+          style += 'border-radius:50%;'
           if (node.stroke) style += `border:${node.strokeWidth || 1}px solid ${node.stroke};`
         } else {
-          style += `background:${node.fill || '#d7dce5'};border-radius:${node.radius || 0}px;`
+          if (!isTransparentFill(node.fill)) style += `background:${node.fill || '#d7dce5'};`
+          style += `border-radius:${node.radius || 0}px;`
           if (node.stroke) style += `border:${node.strokeWidth || 1}px solid ${node.stroke};`
           if (node.shadow) style += 'box-shadow:0 8px 22px rgba(15,23,42,.12);'
         }
@@ -4122,7 +4145,7 @@ window.__ModuleLoader__.load({
       }
       if (node.type === 'frame') {
         Object.assign(style, {
-          background: node.fill || '#fff',
+          background: isTransparentFill(node.fill) ? 'transparent' : (node.fill || '#fff'),
           borderRadius: node.radius || 0,
           boxShadow: node.shadow ? '0 12px 30px rgba(15,23,42,.12)' : undefined,
         })
@@ -4130,7 +4153,7 @@ window.__ModuleLoader__.load({
         Object.assign(style, { background: 'transparent' })
       } else if (node.type === 'rect' || node.type === 'ellipse') {
         Object.assign(style, {
-          background: node.fill || 'transparent',
+          background: isTransparentFill(node.fill) ? 'transparent' : (node.fill || 'transparent'),
           borderRadius: node.type === 'ellipse' ? '50%' : (node.radius || 0),
           border: node.stroke ? `${node.strokeWidth || 1}px solid ${node.stroke}` : undefined,
           boxShadow: node.shadow ? '0 8px 22px rgba(15,23,42,.12)' : undefined,
@@ -4749,10 +4772,11 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function ColorField({ label, value, onCommit }) {
+    function ColorField({ label, value, onCommit, t }) {
       const hex = normalizeHex(value, '#ffffff')
       const [text, setText] = useState(hex)
       useEffect(() => { setText(value || '') }, [value])
+      const transparent = isTransparentFill(value)
       return h('div', { className: 'dsh-ds-field' },
         h('span', null, label),
         h('div', { className: 'dsh-ds-color-row' },
@@ -4766,7 +4790,7 @@ window.__ModuleLoader__.load({
             className: 'dsh-ds-input mono', value: text,
             onChange: (event) => setText(event.target.value),
             onBlur: () => {
-              if (text && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(text.trim())) onCommit(text.trim())
+              if (text && (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(text.trim()) || /^(transparent|none)$/i.test(text.trim()))) onCommit(text.trim())
               else setText(value || '')
             },
             onKeyDown: (event) => {
@@ -4774,6 +4798,11 @@ window.__ModuleLoader__.load({
               if (event.key === 'Enter') event.currentTarget.blur()
             },
           }),
+          h('button', {
+            type: 'button', className: `dsh-ds-btn${transparent ? ' primary' : ''}`,
+            title: t('transparentFill'),
+            onClick: () => onCommit('transparent'),
+          }, t('transparentFill')),
         ),
       )
     }
@@ -4806,6 +4835,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-ds-section-title' }, t('canvas')),
           h(ColorField, {
             label: t('background'), value: state.doc.canvas.background,
+            t,
             onCommit: (value) => store.commit((doc) => { doc.canvas.background = value }),
           }),
           h('div', { className: 'dsh-ds-kv', style: { marginTop: 6 } }, h('span', null, t('layers')), h('b', null, counts.total)),
@@ -4988,11 +5018,11 @@ window.__ModuleLoader__.load({
               onChange: (value) => update({ valign: value }),
             }),
           ),
-          h(ColorField, { label: t('color'), value: node.color, onCommit: (value) => update({ color: value }) }),
+          h(ColorField, { label: t('color'), value: node.color, onCommit: (value) => update({ color: value }), t }),
         ) : null,
         (node.type === 'rect' || node.type === 'ellipse' || node.type === 'frame') ? h('div', { className: 'dsh-ds-section' },
           h('div', { className: 'dsh-ds-section-title' }, t('fill')),
-          h(ColorField, { label: t('fill'), value: node.fill, onCommit: (value) => update({ fill: value }) }),
+          h(ColorField, { label: t('fill'), value: node.fill, onCommit: (value) => update({ fill: value }), t }),
           node.type !== 'ellipse' ? h('div', { className: 'dsh-ds-field', style: { marginTop: 6 } },
             h('span', null, t('radius')),
             h('div', { className: 'dsh-ds-weight-row' },
@@ -5006,7 +5036,7 @@ window.__ModuleLoader__.load({
             ),
           ) : null,
           node.type !== 'frame' ? h('div', { style: { marginTop: 6 } },
-            h(ColorField, { label: t('stroke'), value: node.stroke, onCommit: (value) => update({ stroke: value }) }),
+            h(ColorField, { label: t('stroke'), value: node.stroke, onCommit: (value) => update({ stroke: value }), t }),
             h(NumField, { label: '粗细', value: node.strokeWidth || 1, onCommit: (v) => update({ strokeWidth: clamp(v, 0, 40) }) }),
           ) : null,
         ) : null,

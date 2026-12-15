@@ -106,6 +106,7 @@ function text(value, fallback, max = 500) {
 function color(value, fallback) {
   if (typeof value !== 'string') return fallback
   const trimmed = value.trim()
+  if (/^(transparent|none)$/i.test(trimmed)) return 'transparent'
   if (/^#([0-9a-f]{3,8})$/i.test(trimmed)) return trimmed
   if (/^rgba?\(/i.test(trimmed) && trimmed.length < 80) return trimmed
   return fallback

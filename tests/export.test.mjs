@@ -27,8 +27,12 @@ function docBBox(doc) {
 
 const familyOfFontStack = (stack) => String(stack || '').trim().split(',')[0].trim().replace(/^["']|["']$/g, '')
 const SYSTEM_FONTS = { fontData: [] }
-const factory = new Function('docBBox', 'Blob', 'TextEncoder', 'familyOfFontStack', 'SYSTEM_FONTS', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore }`)
-const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore } = factory(docBBox, Blob, TextEncoder, familyOfFontStack, SYSTEM_FONTS)
+const transparentStart = source.indexOf('    /** A fill that should export/render as fully transparent. */')
+const transparentEnd = source.indexOf('    function escapeXml(value) {')
+assert.ok(transparentStart > 0 && transparentEnd > transparentStart, 'transparent helper is present')
+const isTransparentFill = new Function(`${source.slice(transparentStart, transparentEnd)}\nreturn isTransparentFill`)()
+const factory = new Function('docBBox', 'Blob', 'TextEncoder', 'familyOfFontStack', 'SYSTEM_FONTS', 'isTransparentFill', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore }`)
+const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore } = factory(docBBox, Blob, TextEncoder, familyOfFontStack, SYSTEM_FONTS, isTransparentFill)
 
 const doc = {
   schema: 1,
@@ -73,14 +77,27 @@ const svgStart = source.indexOf('    function escapeXml(value) {')
 const svgEnd = source.indexOf('    function escapeHtml(value) {')
 assert.ok(svgStart > 0 && svgEnd > svgStart)
 const svgSlice = source.slice(svgStart, svgEnd)
-const svgFactory = new Function('docBBox', `${svgSlice}\nreturn { docToSvg }`)
-const { docToSvg } = svgFactory(docBBox)
+const svgFactory = new Function('docBBox', 'isTransparentFill', `${svgSlice}\nreturn { docToSvg }`)
+const { docToSvg } = svgFactory(docBBox, isTransparentFill)
 
 test('svg export is transparent behind the design (no opaque canvas background)', () => {
   const svg = docToSvg(doc)
   assert.match(svg, /^<svg /)
   assert.ok(!svg.includes('fill="#eef0f3"'), 'no canvas-colour background rect')
   assert.match(svg, /fill="#ffffff"/)
+})
+
+test('transparent frame/rect fills export as truly transparent in SVG and HTML', () => {
+  const seeThrough = JSON.parse(JSON.stringify(doc))
+  seeThrough.nodes[0].fill = 'transparent'
+  seeThrough.nodes[0].children[0].fill = 'transparent'
+  const svg = docToSvg(seeThrough)
+  assert.ok(!svg.includes('fill="#ffffff"'), 'transparent frame does not paint a white fill')
+  assert.ok(!svg.includes('fill="#ff7429"'), 'transparent rect does not paint its fill')
+  assert.match(svg, /fill="none"/)
+  const html = docToHtml(seeThrough)
+  assert.ok(!html.includes('background:#ffffff'), 'transparent frame has no background in HTML')
+  assert.ok(!html.includes('background:#ff7429'), 'transparent rect has no background in HTML')
 })
 
 test('zip export writes a valid store-only zip with the expected entries', async () => {

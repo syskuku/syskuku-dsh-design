@@ -51,7 +51,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 - **评论、队列、AI 一起改稿**：评论会自动带上组件与父级组件的信息；队列里的要求可以一次统一发给 AI。
 - **设计需求与 design.md**：可以导入或编写设计要求 Markdown，面板里有“保存”按钮；“AI 生成 design.md”会先把刚写的要求保存好再发给 AI。design.md 手动改完也会同步给当前会话的 AI；之后每次向 AI 提问都会提醒它「请遵守 design.md 的要求」，不再把整份内容贴进提示词。
 - **快速出稿模式**：设置里可以打开。打开后向 AI 提要求或生成 design.md 时，会自动在提问里加上“请尽快出稿、减少反复思考”的约束文字。
-- **导出**：整份设计支持 HTML、ZIP（`index.html` + `design.json`）、JSON、SVG、PNG，以及可以重新导入的 `.syskukudesign` 设计文件。`.syskukudesign` 本质是未压缩的 ZIP 包，`design.json`、`assets/images/` 里的图片、`fonts/` 里的字体分开放置；导出时可以选择是否把当前用到的字体一起存进去。每个画板还可以单独导出 HTML / ZIP / PNG / SVG / JSON。导出的 HTML 各画板里的元素位置已修正不会错位；SVG 和 PNG 的背景是透明的（只有画板本身和图形带填充色）。
+- **导出**：整份设计支持 HTML、ZIP（`index.html` + `design.json`）、JSON、SVG、PNG，以及可以重新导入的 `.syskukudesign` 设计文件。`.syskukudesign` 本质是未压缩的 ZIP 包，`design.json`、`assets/images/` 里的图片、`fonts/` 里的字体分开放置；导出时可以选择是否把当前用到的字体一起存进去。每个画板还可以单独导出 HTML / ZIP / PNG / SVG / JSON。导出的 HTML 各画板里的元素位置已修正不会错位；SVG 和 PNG 的画布外部是透明的。画板本身和图形的填充色会原样导出：选中画板/图形后，在「属性 → 填充」里点一下「透明」按钮，把它改成透明（也可以直接输入 transparent），再导出 SVG/PNG 就是真正透明的背景。
 - **检查更新**：启动时和之后每 30 分钟自动查询 GitHub 最新版本；有新版本时弹窗，给出更新命令并提醒你重启 DeepSeek Harness。
 
 ## 数据存在哪

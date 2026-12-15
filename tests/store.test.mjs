@@ -123,3 +123,10 @@ test('store persists and rejects stale writes', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('transparent fills survive document normalization', () => {
+  const doc = createPresetDoc('mobile')
+  doc.nodes[0].fill = 'transparent'
+  const normalized = normalizeDoc(doc)
+  assert.equal(normalized.nodes[0].fill, 'transparent')
+})
