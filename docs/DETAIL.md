@@ -36,7 +36,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 - 顶部工具栏：页面标签与新建页面按钮（只有加号）和撤销/重做等按钮在同一行。
 - 导出：HTML（自包含，窄窗口自动缩放，右侧不会被裁掉）、ZIP（`index.html` + `design.json` + `README.txt`）、JSON、SVG、PNG；复制 JSON。每个画板右上角、画框上方有一个图标（无文字）的导出按钮，可单独导出该画板（HTML / ZIP / PNG / SVG / JSON）。
 - 侧栏：顶部工具栏有图层 / 属性两个图标按钮，点一下展开对应侧栏；属性面板不再有“收起/展开”的底部两态。药丸样式只用于 AI 框和底部工具条，弹出菜单与面板仍是普通圆角。
-- 设计文件：`.dshdesign` 包含完整画布、设计要求和 design.md；可在导出菜单重新导入。
+- 设计文件：`.syskukudesign` 是未压缩 ZIP 容器，包含 `syskukudesign.json`（清单）、`design.json`、`assets/images/` 里的图片，可选 `fonts/` 里的字体；导出时可选择是否包含当前字体，重新导入会还原图片并把字体注册到页面。旧的 `.dshdesign` 仍可导入。
 
 ## 设计要求与 design.md
 

@@ -25,8 +25,10 @@ function docBBox(doc) {
   return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
 }
 
-const factory = new Function('docBBox', 'Blob', 'TextEncoder', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown }`)
-const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown } = factory(docBBox, Blob, TextEncoder)
+const familyOfFontStack = (stack) => String(stack || '').trim().split(',')[0].trim().replace(/^["']|["']$/g, '')
+const SYSTEM_FONTS = { fontData: [] }
+const factory = new Function('docBBox', 'Blob', 'TextEncoder', 'familyOfFontStack', 'SYSTEM_FONTS', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore }`)
+const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore } = factory(docBBox, Blob, TextEncoder, familyOfFontStack, SYSTEM_FONTS)
 
 const doc = {
   schema: 1,
@@ -110,4 +112,61 @@ test('design file round-trips and rejects unrelated JSON', () => {
   const decoded = decodeDesignFile(text)
   assert.equal(decoded.nodes[0].children[1].fontFamily, '"Noto Sans SC", sans-serif')
   assert.throws(() => decodeDesignFile('{"hello":true}'))
+})
+
+const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+test('.syskukudesign is a store-only zip with split assets and restores them on import', async () => {
+  const rich = JSON.parse(JSON.stringify(doc))
+  rich.title = '打包测试'
+  rich.nodes[0].children.push({ id: 'img1', type: 'image', name: 'Logo', x: 200, y: 300, w: 40, h: 40, src: pixel, fit: 'contain', radius: 8, opacity: 1, visible: true, locked: false })
+  rich.nodes[0].children[1].fontFamily = '"Demo Sans", sans-serif'
+  const blob = await buildSyskukuDesignArchive(rich, { includeFonts: false })
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const view = new DataView(bytes.buffer)
+  assert.equal(view.getUint32(0, true), 0x04034b50)
+  assert.equal(view.getUint16(8, true), 0, 'first local file header uses method 0 (stored)')
+  const entries = unzipStore(bytes)
+  assert.ok(entries.has('syskukudesign.json'))
+  assert.ok(entries.has('design.json'))
+  assert.ok(entries.has('assets/images/img-01.png'))
+  assert.ok(!Array.from(entries.keys()).some((name) => name.endsWith('.dshdesign')))
+  const manifest = JSON.parse(new TextDecoder().decode(entries.get('syskukudesign.json')))
+  assert.equal(manifest.format, 'syskukudesign')
+  assert.equal(manifest.compression, 'store')
+  assert.equal(manifest.includesFonts, false)
+  assert.equal(manifest.assets.length, 1)
+  const storedDoc = JSON.parse(new TextDecoder().decode(entries.get('design.json')))
+  assert.equal(storedDoc.nodes[0].children.find((n) => n.id === 'img1').src, 'assets/images/img-01.png')
+  const { doc: restored, embeddedFonts } = await unpackSyskukuDesignArchive(bytes)
+  assert.equal(restored.nodes[0].children.find((n) => n.id === 'img1').src, pixel)
+  assert.equal(restored.title, '打包测试')
+  assert.equal(embeddedFonts.length, 0)
+})
+
+test('.syskukudesign can embed current fonts when requested', async () => {
+  const rich = JSON.parse(JSON.stringify(doc))
+  rich.nodes[0].children[1].fontFamily = '"Demo Sans", sans-serif'
+  rich.nodes[0].children[1].fontWeight = 400
+  const extraFonts = [{
+    family: 'Demo Sans', weight: 400, style: 'normal', fullName: 'Demo Sans Regular',
+    postscriptName: 'DemoSans-Regular', mime: 'font/ttf', bytes: new Uint8Array([0, 1, 0, 0, 1, 2, 3, 4]),
+  }]
+  const blob = await buildSyskukuDesignArchive(rich, { includeFonts: true, extraFonts })
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const entries = unzipStore(bytes)
+  const manifest = JSON.parse(new TextDecoder().decode(entries.get('syskukudesign.json')))
+  assert.equal(manifest.includesFonts, true)
+  assert.equal(manifest.fonts.length, 1)
+  assert.equal(manifest.fonts[0].family, 'Demo Sans')
+  assert.equal(manifest.fonts[0].file, 'fonts/Demo-Sans/DemoSans-Regular.ttf')
+  assert.ok(entries.has('fonts/Demo-Sans/DemoSans-Regular.ttf'))
+  const { embeddedFonts } = await unpackSyskukuDesignArchive(bytes)
+  assert.equal(embeddedFonts.length, 1)
+  assert.deepEqual(Array.from(embeddedFonts[0].bytes), [0, 1, 0, 0, 1, 2, 3, 4])
+  // without fonts requested, no font entries are written
+  const plain = await buildSyskukuDesignArchive(rich, { includeFonts: false, extraFonts })
+  const plainManifest = JSON.parse(new TextDecoder().decode(unzipStore(new Uint8Array(await plain.arrayBuffer())).get('syskukudesign.json')))
+  assert.equal(plainManifest.includesFonts, false)
+  assert.equal(plainManifest.fonts.length, 0)
 })

@@ -205,3 +205,25 @@ test('changing the default font also updates text layers that use the default fo
   text = findById(store.state.doc.nodes, id)
   assert.equal(text.fontFamily, 'Georgia, serif')
 })
+
+test('fast draft mode appends the fixed constraint to prompts only when enabled', () => {
+  const store = makeStore()
+  assert.equal(store.fastDraftPrompt('帮我改标题'), '帮我改标题')
+  store.setFastMode(true)
+  assert.equal(store.state.fastMode, true)
+  const prompt = store.fastDraftPrompt('帮我改标题')
+  assert.match(prompt, /^帮我改标题\n\n/)
+  assert.match(prompt, /请尽快出稿，减少思考轮数，不要长且反复地考虑问题，限制思考轮数为3，若已经重复思考3回请完成该思考轮数后直接开始执行，不必继续纠结。/)
+  store.setFastMode(false)
+  assert.equal(store.fastDraftPrompt('帮我改标题'), '帮我改标题')
+})
+
+test('selection sidebar shortcut opens the requested panel', () => {
+  const store = makeStore()
+  store.openPanel('layers')
+  assert.equal(store.state.panelOpen, true)
+  assert.equal(store.state.panelTab, 'layers')
+  store.openPanel('properties')
+  assert.equal(store.state.panelTab, 'properties')
+  assert.equal(store.state.panelOpen, true)
+})

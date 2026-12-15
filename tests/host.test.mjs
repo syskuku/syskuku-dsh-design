@@ -148,8 +148,8 @@ test('host routes, agent handoff, and designer tool', async () => {
     assert.match(sent, /父级组件 Desktop（frame_1）/)
     assert.match(sent, /间距太大/)
     assert.doesNotMatch(sent, /^\s*3\./m)
-    assert.match(sent, /design\.md（当前设计系统/)
-    assert.match(sent, /## Colors/)
+    assert.match(sent, /请遵守 design\.md 的要求/)
+    assert.doesNotMatch(sent, /## Colors/)
 
     followups.length = 0
     state = await call(route, 'POST', '/dsh-designer/ask', {
@@ -162,9 +162,9 @@ test('host routes, agent handoff, and designer tool', async () => {
     assert.equal(state.body.ok, true)
     assert.equal(followups.length, 1)
     const designSent = followups[0].content[0].text
-    assert.match(designSent, /【最新 design\.md】/)
-    assert.match(designSent, /最新设计系统/)
-    assert.match(designSent, /primary #ff7429/)
+    assert.match(designSent, /请遵守 design\.md 的要求/)
+    assert.doesNotMatch(designSent, /【最新 design\.md】/)
+    assert.doesNotMatch(designSent, /primary #ff7429/)
 
     followups.length = 0
     state = await call(route, 'POST', '/dsh-designer/ask', {
@@ -177,7 +177,7 @@ test('host routes, agent handoff, and designer tool', async () => {
     assert.equal(state.body.ok, true)
     const briefSent = followups[0].content[0].text
     assert.match(briefSent, /刚写完还没保存的要求：主色用橙色/)
-    assert.match(briefSent, /design\.md（当前设计系统/)
+    assert.match(briefSent, /请遵守 design\.md 的要求/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -51,6 +51,14 @@ window.__ModuleLoader__.load({
       exportZip: '下载 ZIP',
       exportDesign: '导出设计文件',
       importDesign: '导入设计文件',
+      designExported: '已导出 .syskukudesign 设计文件',
+      designExportFail: '导出设计文件失败',
+      designExportTitle: '导出设计文件（.syskukudesign）',
+      designExportDesc: '会导出为未压缩的 .syskukudesign 压缩包（本质是 ZIP）：design.json、图片（assets/images/）、字体（如包含）分开放置。',
+      designExportFontsFound: '当前设计用到的字体：{list}',
+      designExportNoFonts: '当前设计没有使用可嵌入的字体（默认字体或系统通用字体不会嵌入）',
+      designExportWithoutFonts: '不包含字体',
+      designExportWithFonts: '包含当前字体',
       checkUpdate: '检查更新',
       checkingUpdate: '正在检查更新…',
       upToDate: '已是最新版本',
@@ -134,6 +142,8 @@ window.__ModuleLoader__.load({
       askAi: 'Ask AI',
       defaultFont: '默认字体',
       defaultFontHint: '新建的文本图层会默认用这个字体；已经存在的文字不受影响。',
+      fastMode: '快速出稿',
+      fastModeLabel: '快速出稿模式',
       exportBoard: '导出画板',
       askSelection: '针对选中的 {n} 个图层提问',
       askSend: '发送',
@@ -261,6 +271,14 @@ window.__ModuleLoader__.load({
       exportZip: 'Download ZIP',
       exportDesign: 'Export design file',
       importDesign: 'Import design file',
+      designExported: 'Exported .syskukudesign design file',
+      designExportFail: 'Could not export design file',
+      designExportTitle: 'Export design file (.syskukudesign)',
+      designExportDesc: 'Exports an uncompressed .syskukudesign archive (a ZIP): design.json, images under assets/images/, and fonts (if included) are stored as separate files.',
+      designExportFontsFound: 'Fonts used by this design: {list}',
+      designExportNoFonts: 'This design uses no embeddable fonts (default/system generic fonts are not embedded)',
+      designExportWithoutFonts: 'Without fonts',
+      designExportWithFonts: 'Include current fonts',
       checkUpdate: 'Check for updates',
       checkingUpdate: 'Checking for updates…',
       upToDate: 'You are up to date',
@@ -344,6 +362,8 @@ window.__ModuleLoader__.load({
       askAi: 'Ask AI',
       defaultFont: 'Default font',
       defaultFontHint: 'New text layers use this font by default; existing text is unchanged.',
+      fastMode: 'Fast draft',
+      fastModeLabel: 'Fast draft mode',
       exportBoard: 'Export artboard',
       askSelection: 'Ask about {n} selected layers',
       askSend: 'Send',
@@ -485,6 +505,7 @@ window.__ModuleLoader__.load({
       notifyFonts()
       try {
         const fonts = await window.queryLocalFonts()
+        SYSTEM_FONTS.fontData = fonts
         const families = [...new Set(fonts.map((font) => font.family).filter(Boolean))]
           .sort((left, right) => String(left).localeCompare(String(right), 'zh'))
         for (const font of fonts) {
@@ -1106,6 +1127,270 @@ window.__ModuleLoader__.load({
       return doc
     }
 
+    /* ---- .syskukudesign：未压缩 ZIP 容器，内容拆成多个文件，图片和字体放在里面 ---- */
+    const SYSKUKU_DESIGN_FORMAT = 'syskukudesign'
+    const SYSKUKU_MANIFEST = 'syskukudesign.json'
+    const SYSKUKU_DOCUMENT = 'design.json'
+
+    function bytesFromBase64(value) {
+      const binary = atob(String(value || '').replace(/\s+/g, ''))
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+      return bytes
+    }
+
+    function dataUrlFromBytes(bytes, mime) {
+      let binary = ''
+      const chunk = 0x8000
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))
+      }
+      return `data:${mime || 'application/octet-stream'};base64,${btoa(binary)}`
+    }
+
+    function extensionForMime(mime) {
+      const value = String(mime || '').toLowerCase()
+      if (value.includes('svg')) return 'svg'
+      if (value.includes('jpeg') || value.includes('jpg')) return 'jpg'
+      if (value.includes('webp')) return 'webp'
+      if (value.includes('gif')) return 'gif'
+      if (value.includes('bmp')) return 'bmp'
+      if (value.includes('woff2')) return 'woff2'
+      if (value.includes('woff')) return 'woff'
+      if (value.includes('otf')) return 'otf'
+      if (value.includes('ttf')) return 'ttf'
+      if (value.includes('collection')) return 'ttc'
+      if (value.startsWith('image/')) return value.slice(6).replace(/[^a-z0-9]/g, '') || 'png'
+      return 'png'
+    }
+
+    function fontExtension(bytes, mime) {
+      const tag = String.fromCharCode(...bytes.slice(0, 4))
+      if (tag === 'wOF2') return 'woff2'
+      if (tag === 'wOFF') return 'woff'
+      if (tag === 'OTTO') return 'otf'
+      if (tag === 'ttcf') return 'ttc'
+      const fromMime = extensionForMime(mime)
+      if (['woff2', 'woff', 'otf', 'ttf', 'ttc'].includes(fromMime)) return fromMime
+      return 'ttf'
+    }
+
+    function safeFilePart(value, fallback) {
+      return String(value || '').replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || fallback
+    }
+
+    /** Replace base64 image data URLs with files under assets/images/. */
+    function splitImagesIntoFiles(doc) {
+      const files = []
+      const assets = []
+      let count = 0
+      const visit = (nodes) => {
+        for (const node of nodes) {
+          if (node.type === 'image' && typeof node.src === 'string') {
+            const match = /^data:([^;,]+);base64,(.+)$/is.exec(node.src)
+            if (match) {
+              count += 1
+              const mime = match[1].toLowerCase()
+              const path = `assets/images/img-${String(count).padStart(2, '0')}.${extensionForMime(mime)}`
+              files.push({ name: path, data: bytesFromBase64(match[2]) })
+              assets.push({ path, mime, nodeId: node.id })
+              node.src = path
+            }
+          }
+          if (Array.isArray(node.children)) visit(node.children)
+        }
+      }
+      visit(doc.nodes || [])
+      return { files, assets }
+    }
+
+    function usedFontFamilies(doc) {
+      const used = new Map()
+      const visit = (nodes) => {
+        for (const node of nodes) {
+          if (node.type === 'text') {
+            const family = familyOfFontStack(node.fontFamily)
+            if (family && !['system-ui', '-apple-system', 'sans-serif', 'serif', 'monospace'].includes(family.toLowerCase())) {
+              const key = family.toLowerCase()
+              const entry = used.get(key) || { family, weights: new Set() }
+              entry.weights.add(Number(node.fontWeight) || 400)
+              used.set(key, entry)
+            }
+          }
+          if (Array.isArray(node.children)) visit(node.children)
+        }
+      }
+      visit(doc.nodes || [])
+      return used
+    }
+
+    /** Collect local (or previously embedded) font files for the families used by the document. */
+    async function collectDesignFonts(doc, extraFonts = []) {
+      const used = usedFontFamilies(doc)
+      if (!used.size) return { files: [], fonts: [] }
+      let localFonts = Array.isArray(SYSTEM_FONTS.fontData) ? SYSTEM_FONTS.fontData : []
+      if (!localFonts.length && typeof window !== 'undefined' && typeof window.queryLocalFonts === 'function') {
+        try {
+          localFonts = await window.queryLocalFonts()
+          SYSTEM_FONTS.fontData = localFonts
+        } catch { localFonts = [] }
+      }
+      const files = []
+      const fonts = []
+      const names = new Set()
+      for (const entry of used.values()) {
+        const candidates = [...localFonts, ...extraFonts].filter((font) => font && String(font.family || '').toLowerCase() === entry.family.toLowerCase())
+        const picked = new Set()
+        for (const weight of entry.weights) {
+          const ranked = candidates.slice().sort((a, b) => Math.abs((Number(a.weight) || 400) - weight) - Math.abs((Number(b.weight) || 400) - weight))
+          const font = ranked.find((candidate) => !picked.has(candidate))
+          if (!font) continue
+          picked.add(font)
+          let bytes = font.bytes
+          let mime = font.mime || font.type || 'font/ttf'
+          if (!bytes && typeof font.blob === 'function') {
+            try {
+              const blob = await font.blob()
+              bytes = new Uint8Array(await blob.arrayBuffer())
+              mime = blob.type || mime
+            } catch { bytes = undefined }
+          }
+          if (!bytes || !bytes.length) continue
+          const ext = fontExtension(bytes, mime)
+          let path = `fonts/${safeFilePart(font.family || entry.family, 'font')}/${safeFilePart(font.postscriptName || font.fullName || `${font.family}-${font.weight || weight}`, 'font')}.${ext}`
+          let n = 1
+          while (names.has(path)) { n += 1; path = path.replace(/\.([a-z0-9]+)$/i, `-${n}.$1`) }
+          names.add(path)
+          files.push({ name: path, data: bytes })
+          fonts.push({
+            family: font.family || entry.family,
+            weight: Number(font.weight) || weight,
+            style: font.style || 'normal',
+            fullName: font.fullName || '',
+            postscriptName: font.postscriptName || '',
+            file: path,
+            mime,
+          })
+        }
+      }
+      return { files, fonts }
+    }
+
+    /** Build the new .syskukudesign archive (uncompressed zip). */
+    async function buildSyskukuDesignArchive(doc, options = {}) {
+      const copy = JSON.parse(JSON.stringify(doc))
+      const { files: imageFiles, assets } = splitImagesIntoFiles(copy)
+      let fontFiles = []
+      let fonts = []
+      if (options.includeFonts) {
+        const collected = await collectDesignFonts(copy, options.extraFonts || [])
+        fontFiles = collected.files
+        fonts = collected.fonts
+      }
+      const manifest = {
+        format: SYSKUKU_DESIGN_FORMAT,
+        schema: 1,
+        app: 'dsh-design-studio',
+        exportedAt: new Date().toISOString(),
+        compression: 'store',
+        includesFonts: fonts.length > 0,
+        document: SYSKUKU_DOCUMENT,
+        assets,
+        fonts,
+      }
+      return zipStore([
+        { name: SYSKUKU_MANIFEST, data: JSON.stringify(manifest, null, 2) },
+        { name: SYSKUKU_DOCUMENT, data: JSON.stringify(copy, null, 2) },
+        ...imageFiles,
+        ...fontFiles,
+      ])
+    }
+
+    /** Read a store-only zip into a Map of name → Uint8Array. */
+    function unzipStore(input) {
+      const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      let eocd = -1
+      for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i -= 1) {
+        if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break }
+      }
+      if (eocd < 0) throw new Error('not-zip')
+      const count = view.getUint16(eocd + 10, true)
+      const directoryOffset = view.getUint32(eocd + 16, true)
+      const decoder = new TextDecoder()
+      const entries = new Map()
+      let position = directoryOffset
+      for (let index = 0; index < count; index += 1) {
+        if (view.getUint32(position, true) !== 0x02014b50) throw new Error('not-zip')
+        const method = view.getUint16(position + 10, true)
+        const size = view.getUint32(position + 20, true)
+        const nameLength = view.getUint16(position + 28, true)
+        const extraLength = view.getUint16(position + 30, true)
+        const commentLength = view.getUint16(position + 32, true)
+        const localOffset = view.getUint32(position + 42, true)
+        const name = decoder.decode(bytes.subarray(position + 46, position + 46 + nameLength))
+        if (method !== 0) throw new Error('unsupported-compression')
+        if (view.getUint32(localOffset, true) !== 0x04034b50) throw new Error('not-zip')
+        const localNameLength = view.getUint16(localOffset + 26, true)
+        const localExtraLength = view.getUint16(localOffset + 28, true)
+        const start = localOffset + 30 + localNameLength + localExtraLength
+        entries.set(name, bytes.slice(start, start + size))
+        position += 46 + nameLength + extraLength + commentLength
+      }
+      return entries
+    }
+
+    async function unpackSyskukuDesignArchive(input) {
+      const entries = unzipStore(input)
+      const decoder = new TextDecoder()
+      const manifestBytes = entries.get(SYSKUKU_MANIFEST)
+      if (!manifestBytes) throw new Error('invalid-design')
+      let manifest
+      try { manifest = JSON.parse(decoder.decode(manifestBytes)) } catch { throw new Error('invalid-design') }
+      if (!manifest || manifest.format !== SYSKUKU_DESIGN_FORMAT) throw new Error('invalid-design')
+      const documentBytes = entries.get(manifest.document || SYSKUKU_DOCUMENT)
+      if (!documentBytes) throw new Error('invalid-design')
+      let doc
+      try { doc = JSON.parse(decoder.decode(documentBytes)) } catch { throw new Error('invalid-design') }
+      if (!doc || typeof doc !== 'object' || !Array.isArray(doc.nodes)) throw new Error('invalid-design')
+      const assetByPath = new Map((manifest.assets || []).map((asset) => [asset.path, asset]))
+      const restore = (nodes) => {
+        for (const node of nodes) {
+          if (node.type === 'image' && typeof node.src === 'string') {
+            const data = entries.get(node.src)
+            if (data) {
+              const asset = assetByPath.get(node.src)
+              const mime = asset && asset.mime ? asset.mime : 'image/png'
+              node.src = dataUrlFromBytes(data, mime)
+            }
+          }
+          if (Array.isArray(node.children)) restore(node.children)
+        }
+      }
+      restore(doc.nodes)
+      const embeddedFonts = []
+      for (const font of Array.isArray(manifest.fonts) ? manifest.fonts : []) {
+        const data = entries.get(font.file)
+        if (!data) continue
+        embeddedFonts.push({ ...font, bytes: data })
+      }
+      return { doc, embeddedFonts, manifest }
+    }
+
+    function registerEmbeddedFonts(fonts) {
+      if (!Array.isArray(fonts) || !fonts.length) return
+      if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) return
+      for (const font of fonts) {
+        try {
+          const face = new FontFace(font.family, font.bytes.slice(), {
+            weight: String(font.weight || 400),
+            style: font.style || 'normal',
+          })
+          face.load().then((loaded) => { document.fonts.add(loaded) }).catch(() => {})
+        } catch { /* ignore fonts the browser cannot parse */ }
+      }
+    }
+
     function summaryMarkdown(doc, briefText) {
       const brief = typeof briefText === 'string' ? briefText : (doc.brief && doc.brief.text) || ''
       const frames = doc.nodes.filter((node) => node.type === 'frame')
@@ -1201,6 +1486,16 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function readStoredFlag(key) {
+      try {
+        return localStorage.getItem(key) === '1'
+      } catch {
+        return false
+      }
+    }
+
+    const FAST_DRAFT_CONSTRAINT = '请尽快出稿，减少思考轮数，不要长且反复地考虑问题，限制思考轮数为3，若已经重复思考3回请完成该思考轮数后直接开始执行，不必继续纠结。'
+
     class EditorStore {
       constructor(sessionId) {
         this.sessionId = sessionId
@@ -1220,6 +1515,7 @@ window.__ModuleLoader__.load({
           hoverId: null,
           tool: readStoredTool(),
           defaultFont: readStoredDefaultFont(),
+          fastMode: readStoredFlag('dsh.designer.fastMode'),
           zoom: 1,
           zoomFit: false,
           pan: { x: 40, y: 40 },
@@ -1250,6 +1546,7 @@ window.__ModuleLoader__.load({
           spaceHeld: false,
           exportOpen: false,
           frameExportId: null,
+          designExportOpen: false,
           briefOpen: false,
           commentMode: false,
           commentDraft: null,
@@ -1261,6 +1558,7 @@ window.__ModuleLoader__.load({
           guides: [],
         }
         this.disposed = false
+        this.embeddedFonts = []
         this.visible = true
         this.saveTimer = null
         this.pollTimer = null
@@ -1582,9 +1880,25 @@ window.__ModuleLoader__.load({
         if (changed) this.toast(`已把 ${changed} 个使用默认字体的文本改成新默认字体`, 'ok')
       }
 
+      setFastMode(enabled) {
+        const value = Boolean(enabled)
+        this.patch({ fastMode: value })
+        try { localStorage.setItem('dsh.designer.fastMode', value ? '1' : '0') } catch { /* storage may be unavailable */ }
+      }
+
+      fastDraftPrompt(text) {
+        if (!this.state.fastMode) return text
+        return `${text}\n\n${FAST_DRAFT_CONSTRAINT}`
+      }
+
       togglePanel(tab) {
         const open = this.state.panelOpen && this.state.panelTab === tab
         this.patch({ panelOpen: !open, panelTab: tab })
+      }
+
+      /** Open a sidebar tab without closing it (used by the selection bar shortcuts). */
+      openPanel(tab) {
+        this.patch({ panelOpen: true, panelTab: tab })
       }
 
       setSelection(ids) {
@@ -2529,11 +2843,20 @@ window.__ModuleLoader__.load({
         downloadBlob(`${name}.zip`, zipStore(files))
       }
 
-      exportDesign() {
+      async exportDesign(options = {}) {
         if (!this.state.doc) return
-        const doc = clone(this.state.doc)
-        syncActivePage(doc)
-        downloadBlob(`${this.safeName()}.dshdesign`, new Blob([encodeDesignFile(doc)], { type: 'application/json' }))
+        try {
+          const doc = clone(this.state.doc)
+          syncActivePage(doc)
+          const blob = await buildSyskukuDesignArchive(doc, {
+            includeFonts: options.includeFonts === true,
+            extraFonts: this.embeddedFonts || [],
+          })
+          downloadBlob(`${this.safeName()}.syskukudesign`, blob)
+          this.toast(this.t('designExported'), 'ok')
+        } catch (error) {
+          this.toast(`${this.t('designExportFail')}: ${error.message}`, 'error')
+        }
       }
 
       setBrief(text) {
@@ -2553,10 +2876,9 @@ window.__ModuleLoader__.load({
             method: 'POST',
             body: JSON.stringify({
               sessionId: this.sessionId,
-              prompt: '我在设计器里更新了 design.md（设计系统），最新版本见下，请以这版为准。',
+              prompt: '我在设计器里更新了 design.md，请遵守 design.md 的要求。',
               selectionIds: [],
               mode: 'design-system-update',
-              designMd: content,
             }),
           })
           this.toast(this.t('designSynced'), 'ok')
@@ -2567,7 +2889,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async importDesign(raw) {
+      async importDesign(raw, options = {}) {
         if (!raw || typeof raw !== 'object' || !Array.isArray(raw.nodes)) {
           this.toast(this.t('notDesignFile'), 'error')
           return
@@ -2585,6 +2907,8 @@ window.__ModuleLoader__.load({
             }),
           })
           reflowFrames(data.doc)
+          this.embeddedFonts = Array.isArray(options.embeddedFonts) ? options.embeddedFonts : []
+          if (this.embeddedFonts.length) registerEmbeddedFonts(this.embeddedFonts)
           this.patch({
             doc: data.doc,
             version: data.version,
@@ -2609,8 +2933,17 @@ window.__ModuleLoader__.load({
       async importDesignFile(file) {
         if (!file) return
         try {
-          const text = await file.text()
-          await this.importDesign(decodeDesignFile(text))
+          const buffer = await file.arrayBuffer()
+          const bytes = new Uint8Array(buffer)
+          const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+          if (isZip) {
+            const { doc, embeddedFonts } = await unpackSyskukuDesignArchive(bytes)
+            await this.importDesign(doc, { embeddedFonts })
+          } else {
+            // Legacy .dshdesign JSON files remain importable even though the UI now exports the new format.
+            const text = new TextDecoder().decode(bytes)
+            await this.importDesign(decodeDesignFile(text), { embeddedFonts: [] })
+          }
         } catch (error) {
           const message = error && (error.message === 'not-json' || error.message === 'invalid-design')
             ? this.t('notDesignFile')
@@ -2724,7 +3057,7 @@ window.__ModuleLoader__.load({
             method: 'POST',
             body: JSON.stringify({
               sessionId: this.sessionId,
-              prompt: prompt || this.t('commentPrompt'),
+              prompt: this.fastDraftPrompt(prompt || this.t('commentPrompt')),
               selectionIds: this.state.selection,
               comments: comments.map((comment, index) => ({
                 index: index + 1,
@@ -2756,7 +3089,7 @@ window.__ModuleLoader__.load({
             method: 'POST',
             body: JSON.stringify({
               sessionId: this.sessionId,
-              prompt: '请根据我的设计要求和当前画布，生成一份可直接执行的 design.md 设计系统。',
+              prompt: this.fastDraftPrompt('请根据我的设计要求和当前画布，生成一份可直接执行的 design.md 设计系统。'),
               selectionIds: [],
               mode: 'design-system',
               // Send whatever is currently typed in the panel, even if it wasn't saved yet.
@@ -3753,7 +4086,7 @@ window.__ModuleLoader__.load({
       }, label, content)
     }
 
-    function SelectionOverlay({ store, state, absMap }) {
+    function SelectionOverlay({ store, state, absMap, t }) {
       const selection = state.selection
       if (!selection.length) return null
       const boxes = selection.map((id) => absMap[id]).filter(Boolean)
@@ -3796,6 +4129,8 @@ window.__ModuleLoader__.load({
           : null,
         { id: 'duplicate', icon: 'duplicate', title: '复制', onClick: () => store.duplicateSelection() },
         { id: 'remove', icon: 'trash', title: '删除', danger: true, onClick: () => store.deleteSelection() },
+        { id: 'layers', icon: 'layers', title: t('layers'), onClick: () => store.openPanel('layers') },
+        { id: 'props', icon: 'props', title: t('properties'), onClick: () => store.openPanel('properties') },
       ].filter(Boolean)
       return h(React.Fragment, null,
         h('div', {
@@ -4000,7 +4335,7 @@ window.__ModuleLoader__.load({
               ? { left: guide.x, top: guide.y1, width: 1 / state.zoom, height: guide.y2 - guide.y1 }
               : { left: guide.x1, top: guide.y, width: guide.x2 - guide.x1, height: 1 / state.zoom },
           })),
-          h(SelectionOverlay, { store, state, absMap }),
+        h(SelectionOverlay, { store, state, absMap, t }),
           ...(state.doc.comments || [])
             .filter((comment) => !comment.pageId || comment.pageId === state.doc.activePageId)
             .map((comment, index) => h('div', {
@@ -4255,12 +4590,16 @@ window.__ModuleLoader__.load({
     }
 
     /** The number on the right of a slider; click it and type an exact value. */
-    function SliderValue({ value, min = 0, max = 9999, onCommit }) {
+    function SliderValue({ value, min = 0, max = 9999, step = 1, onCommit }) {
       const [text, setText] = useState(String(value))
       useEffect(() => { setText(String(value)) }, [value])
       const commit = () => {
         const n = Number(text)
-        if (Number.isFinite(n)) onCommit(clamp(Math.round(n), min, max))
+        if (Number.isFinite(n)) {
+          const clamped = clamp(n, min, max)
+          const snapped = step > 1 ? min + Math.round((clamped - min) / step) * step : Math.round(clamped)
+          onCommit(clamp(snapped, min, max))
+        }
         else setText(String(value))
       }
       return h('input', {
@@ -4491,12 +4830,12 @@ window.__ModuleLoader__.load({
               }
               return h('div', { className: 'dsh-ds-weight-row' },
                 h('input', {
-                  type: 'range', min: 100, max: 900, step: 1,
+                  type: 'range', min: 100, max: 900, step: 50,
                   value: Number(node.fontWeight) || 400,
                   className: 'dsh-ds-range',
                   onChange: (event) => update({ fontWeight: Number(event.target.value) }),
                 }),
-                h(SliderValue, { value: Number(node.fontWeight) || 400, min: 100, max: 900, onCommit: (v) => update({ fontWeight: v }) }),
+                h(SliderValue, { value: Number(node.fontWeight) || 400, min: 100, max: 900, step: 50, onCommit: (v) => update({ fontWeight: v }) }),
               )
             })(),
           ),
@@ -4970,7 +5309,14 @@ window.__ModuleLoader__.load({
                 : null,
               h('option', { value: '__custom__' }, t('fontCustomOption')),
             ),
-            h('div', { className: 'dsh-ds-muted', style: { fontSize: 10, lineHeight: 1.5 } }, t('defaultFontHint')),
+            h('div', { className: 'dsh-ds-section-title' }, t('fastMode')),
+            h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12 } },
+              h('input', {
+                type: 'checkbox', checked: !!state.fastMode,
+                onChange: (event) => store.setFastMode(event.target.checked),
+              }),
+              h('span', null, t('fastModeLabel')),
+            ),
             h('div', { className: 'dsh-ds-section-title' }, t('about')),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
               h('span', { style: { color: 'var(--ds-accent)' } }, h(DesignerMark, { size: 34 })),
@@ -5223,7 +5569,7 @@ window.__ModuleLoader__.load({
         h('style', null, CSS),
         h(Toolbar, { store, state, t, openFullscreen, onImport: triggerImport }),
         h('input', {
-          ref: importRef, type: 'file', accept: '.dshdesign,.json,application/json',
+          ref: importRef, type: 'file', accept: '.syskukudesign,.dshdesign,.json,application/json',
           style: { display: 'none' },
           onChange: async (event) => {
             const file = event.target.files && event.target.files[0]
@@ -5233,7 +5579,7 @@ window.__ModuleLoader__.load({
         }),
         state.exportOpen ? h('div', { className: 'dsh-ds-exports' },
           h('button', { type: 'button', onClick: () => store.patch({ briefOpen: true, exportOpen: false }) }, t('brief')),
-          h('button', { type: 'button', onClick: () => { store.exportDesign(); store.patch({ exportOpen: false }) } }, t('exportDesign')),
+          h('button', { type: 'button', onClick: () => store.patch({ exportOpen: false, designExportOpen: true }) }, t('exportDesign')),
           h('button', { type: 'button', onClick: () => { triggerImport(); store.patch({ exportOpen: false }) } }, t('importDesign')),
           h('button', { type: 'button', onClick: () => { store.exportHtml(); store.patch({ exportOpen: false }) } }, t('exportHtml')),
           h('button', { type: 'button', onClick: () => { store.exportZip(); store.patch({ exportOpen: false }) } }, t('exportZip')),
@@ -5246,7 +5592,47 @@ window.__ModuleLoader__.load({
         state.toast ? h('div', { className: `dsh-ds-toast ${state.toast.kind || ''}` }, state.toast.message) : null,
         state.briefOpen && state.doc ? h(BriefPanel, { store, state, t, onClose: () => store.patch({ briefOpen: false }) }) : null,
         state.settingsOpen ? h(SettingsPanel, { store, state, t, onClose: () => store.patch({ settingsOpen: false }) }) : null,
+        state.designExportOpen && state.doc ? h(DesignExportDialog, { store, state, t, onClose: () => store.patch({ designExportOpen: false }) }) : null,
         state.updateInfo ? h(UpdateDialog, { store, state, t }) : null,
+      )
+    }
+
+    function DesignExportDialog({ store, state, t, onClose }) {
+      const doc = state.doc || { nodes: [] }
+      const families = [...usedFontFamilies(doc).values()].map((entry) => entry.family)
+      const fontCount = families.length
+      const finish = (includeFonts) => {
+        onClose()
+        store.exportDesign({ includeFonts })
+      }
+      return h('div', {
+        className: 'dsh-ds-modal-backdrop',
+        onPointerDown: (event) => { if (event.target === event.currentTarget) onClose() },
+        onKeyDown: (event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } },
+      },
+        h('div', { className: 'dsh-ds-modal', role: 'dialog', 'aria-modal': true, style: { width: 'min(420px, 100%)' }, onPointerDown: (event) => event.stopPropagation() },
+          h('div', { className: 'dsh-ds-modal-head' },
+            h('span', { style: { color: 'var(--ds-accent)' } }, h(Icon, { name: 'download', size: 15 })),
+            h('span', null, t('designExportTitle')),
+            h('span', { className: 'dsh-ds-spacer' }),
+            h(IconButton, { icon: 'close', label: t('close'), onClick: onClose }),
+          ),
+          h('div', { className: 'dsh-ds-modal-body' },
+            h('div', { className: 'dsh-ds-muted', style: { fontSize: 11, lineHeight: 1.55 } }, t('designExportDesc')),
+            h('div', { style: { fontSize: 11, color: 'var(--ds-text)', lineHeight: 1.5 } },
+              fontCount ? t('designExportFontsFound', { list: families.join('、') }) : t('designExportNoFonts')),
+          ),
+          h('div', { className: 'dsh-ds-modal-foot' },
+            h('button', { type: 'button', className: 'dsh-ds-btn', onClick: () => finish(false) }, t('designExportWithoutFonts')),
+            h('span', { className: 'dsh-ds-spacer' }),
+            h('button', { type: 'button', className: 'dsh-ds-btn', onClick: onClose }, t('cancel')),
+            h('button', {
+              type: 'button', className: 'dsh-ds-btn primary', disabled: fontCount === 0,
+              title: fontCount ? t('designExportWithFonts') : t('designExportNoFonts'),
+              onClick: () => finish(true),
+            }, t('designExportWithFonts')),
+          ),
+        ),
       )
     }
 

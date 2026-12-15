@@ -152,9 +152,6 @@ function askText(doc, cwd, selected, prompt, mode) {
   const picked = selected.map((node) => `选中：${nodeLine(node)}\n${JSON.stringify(node, null, 2).slice(0, 8000)}`).join('\n\n')
   const brief = doc.brief && typeof doc.brief.text === 'string' ? doc.brief.text.trim().slice(0, 2000) : ''
   const designSystem = typeof doc.designSystem === 'string' ? doc.designSystem.trim() : ''
-  const designContext = designSystem
-    ? ['design.md（当前设计系统，请遵循；不要忽略）：', designSystem.slice(0, 6000), ...(designSystem.length > 6000 ? ['…（已截断）'] : [])]
-    : []
   return [
     '【设计器】我在右侧的「UI 设计器」里向你提问。',
     `工作区：${cwd}`,
@@ -162,7 +159,7 @@ function askText(doc, cwd, selected, prompt, mode) {
     `设计稿：${summary.title}（v${summary.version}），画板：${frames}，图层总数：${summary.counts.total}`,
     picked || '当前没有选中图层。',
     ...(brief ? ['设计要求（节选）：', brief, ''] : []),
-    ...(designContext.length ? [...designContext, ''] : []),
+    ...(designSystem ? ['请遵守 design.md 的要求。', ''] : []),
     '',
     '我的问题/要求：',
     prompt,
@@ -175,7 +172,7 @@ function askText(doc, cwd, selected, prompt, mode) {
         '',
       ]
       : mode === 'design-system-update'
-        ? ['用户刚在设计器里手动修改了 design.md（设计系统，最新内容见下）。请以这版为最新设计系统，后续改稿会遵循它；这条不需要改稿，简短确认即可。']
+        ? ['用户刚在设计器里更新了 design.md。请遵守 design.md 的要求；这条不需要改稿，简短确认即可。']
         : ['如果这是改稿要求，请直接调用 designer 工具修改这份设计稿，不要只给建议；如果只是提问，请正常回答，不要改稿。']),
   ].join('\n')
 }
@@ -454,9 +451,7 @@ export function apply(ctx, config = {}) {
               }),
             ].join('\n')
             : ''
-          const designMd = typeof body.designMd === 'string' ? body.designMd.trim().slice(0, 60000) : ''
           const parts = [askText(docForAsk, cwd, selected, prompt, mode)]
-          if (designMd) parts.push(`【最新 design.md】\n${designMd}`)
           if (commentText) parts.push(commentText)
           agent.followup({
             id: randomUUID(),
