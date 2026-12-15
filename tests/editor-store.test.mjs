@@ -227,3 +227,24 @@ test('selection sidebar shortcut opens the requested panel', () => {
   assert.equal(store.state.panelTab, 'properties')
   assert.equal(store.state.panelOpen, true)
 })
+
+test('selecting layers sets the drill scope and Escape walks back up', () => {
+  const store = makeStore()
+  store.setSelection(['f1'])
+  assert.equal(store.state.scopeId, 'f1')
+  store.setSelection(['g1'])
+  assert.equal(store.state.scopeId, 'g1')
+  store.setSelection(['c'])
+  assert.equal(store.state.scopeId, 'g1')
+  // Escape selects the container in scope...
+  store.escapeSelection()
+  assert.deepEqual(store.state.selection, ['g1'])
+  assert.equal(store.state.scopeId, 'g1')
+  // ...and the next Escape leaves it one level up
+  store.escapeSelection()
+  assert.deepEqual(store.state.selection, ['f1'])
+  assert.equal(store.state.scopeId, 'f1')
+  store.escapeSelection()
+  assert.deepEqual(store.state.selection, [])
+  assert.equal(store.state.scopeId, null)
+})

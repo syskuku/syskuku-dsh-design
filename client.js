@@ -755,6 +755,60 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Is `id` a descendant of `ancestorId`? */
+    function isDescendantOf(nodes, id, ancestorId) {
+      let found = findNode(nodes, id)
+      while (found && found.parent) {
+        if (found.parent.id === ancestorId) return true
+        found = findNode(nodes, found.parent.id)
+      }
+      return false
+    }
+
+    function topLevelAncestorOf(nodes, id) {
+      let found = findNode(nodes, id)
+      if (!found) return null
+      let cursor = found.node
+      while (found.parent) {
+        cursor = found.parent
+        found = findNode(nodes, cursor.id)
+      }
+      return cursor
+    }
+
+    /**
+     * Figma-like drill-down: outside a scope hover/click picks the top-level object;
+     * once a frame/group is selected its scope becomes that container, so the next
+     * click picks a direct child of it. Selecting a container child enters it again.
+     */
+    function scopedTargetOf(nodes, hitId, scopeId) {
+      if (!hitId) return null
+      const hit = findNode(nodes, hitId)
+      if (!hit) return null
+      if (scopeId && scopeId !== hitId) {
+        const scope = findNode(nodes, scopeId)
+        if (scope && isContainer(scope.node) && isDescendantOf(nodes, hitId, scopeId)) {
+          let cursor = hit.node
+          let found = hit
+          while (found.parent && found.parent.id !== scopeId) {
+            cursor = found.parent
+            found = findNode(nodes, cursor.id)
+            if (!found) break
+          }
+          if (found && found.parent && found.parent.id === scopeId) return cursor
+        }
+      } else if (scopeId && scopeId === hitId) {
+        return hit.node
+      }
+      return topLevelAncestorOf(nodes, hitId)
+    }
+
+    function scopedTargetAtPoint(nodes, point, scopeId) {
+      const hit = nodeAtPoint(nodes, point)
+      if (!hit) return null
+      return scopedTargetOf(nodes, hit.id, scopeId)
+    }
+
     function docBBox(doc) {
       if (!doc || !doc.nodes.length) return null
       let minX = Infinity
@@ -1513,6 +1567,7 @@ window.__ModuleLoader__.load({
           editSeq: 0,
           selection: [],
           hoverId: null,
+          scopeId: null,
           tool: readStoredTool(),
           defaultFont: readStoredDefaultFont(),
           fastMode: readStoredFlag('dsh.designer.fastMode'),
@@ -1857,7 +1912,7 @@ window.__ModuleLoader__.load({
       }
 
       setTool(tool) {
-        this.patch({ tool, editingId: null, commentMode: tool === 'comment' ? this.state.commentMode : false })
+        this.patch({ tool, editingId: null, hoverId: null, commentMode: tool === 'comment' ? this.state.commentMode : false })
         try { localStorage.setItem('dsh.designer.tool', tool) } catch { /* storage may be unavailable */ }
       }
 
@@ -1902,7 +1957,14 @@ window.__ModuleLoader__.load({
       }
 
       setSelection(ids) {
-        this.patch({ selection: ids })
+        const doc = this.state.doc
+        const id = ids.length === 1 ? ids[0] : null
+        const found = id && doc ? findNode(doc.nodes, id) : null
+        let scopeId = null
+        if (found) {
+          scopeId = isContainer(found.node) ? found.node.id : (found.parent ? found.parent.id : null)
+        }
+        this.patch({ selection: ids, scopeId, hoverId: null })
       }
 
       startComment(point) {
@@ -2034,7 +2096,33 @@ window.__ModuleLoader__.load({
       }
 
       clearSelection() {
-        this.patch({ selection: [], editingId: null })
+        this.patch({ selection: [], editingId: null, hoverId: null, scopeId: null })
+      }
+
+      /** Escape: first go back to the container in scope, then leave that container. */
+      escapeSelection() {
+        const doc = this.state.doc
+        if (!doc) return
+        const scopeId = this.state.scopeId
+        const selection = this.state.selection
+        if (scopeId) {
+          const scope = findNode(doc.nodes, scopeId)
+          if (scope) {
+            if (!(selection.length === 1 && selection[0] === scopeId)) {
+              this.patch({ selection: [scopeId] })
+              return
+            }
+            const parentId = scope.parent ? scope.parent.id : null
+            if (parentId) {
+              const parent = findNode(doc.nodes, parentId)
+              this.patch({ selection: [parentId], scopeId: parent && isContainer(parent.node) ? parentId : null })
+            } else {
+              this.patch({ selection: [], scopeId: null })
+            }
+            return
+          }
+        }
+        this.patch({ selection: [], scopeId: null })
       }
 
       updateSelection(patch, options = {}) {
@@ -2439,7 +2527,7 @@ window.__ModuleLoader__.load({
         doc.activePageId = id
         doc.nodes = target.nodes
         this.patch({
-          doc, selection: [], history: { past: [], future: [] }, dirty: true, fitPending: true,
+          doc, selection: [], hoverId: null, scopeId: null, history: { past: [], future: [] }, dirty: true, fitPending: true,
         })
         this.scheduleSave()
         setTimeout(() => {
@@ -2548,18 +2636,27 @@ window.__ModuleLoader__.load({
         if (this.state.tool !== 'select') return
         event.stopPropagation()
         event.preventDefault()
+        const target = scopedTargetOf(this.state.doc.nodes, node.id, this.state.scopeId) || node
+        const targetId = target.id
         let selection = this.state.selection
         const additive = event.shiftKey || event.ctrlKey || event.metaKey
         if (additive) {
-          selection = selection.includes(node.id) ? selection.filter((id) => id !== node.id) : [...selection, node.id]
-        } else if (!selection.includes(node.id)) {
-          // Figma-like: click inside a group picks the outer group first; click again to go
-          // inside. Without this the group could never be moved by dragging on the canvas.
-          const outer = this.topGroupAncestorOf(node.id)
-          selection = outer && !(selection.length === 1 && selection[0] === outer.id) ? [outer.id] : [node.id]
+          selection = selection.includes(targetId) ? selection.filter((id) => id !== targetId) : [...selection, targetId]
+          this.patch({ selection, editingId: null })
+        } else {
+          // Drill-down: the first click selects the top-level object. If that object is a
+          // frame/group, it becomes the scope, so the next click picks its direct child.
+          // Continuing to click containers walks deeper, one level at a time.
+          const insideScope = this.state.scopeId && (
+            node.id === this.state.scopeId || isDescendantOf(this.state.doc.nodes, node.id, this.state.scopeId)
+          )
+          const nextScope = isContainer(target)
+            ? targetId
+            : (insideScope ? this.state.scopeId : null)
+          selection = [targetId]
+          this.patch({ selection, editingId: null, scopeId: nextScope, hoverId: targetId === node.id ? this.state.hoverId : targetId })
         }
-        this.patch({ selection, editingId: null })
-        if (node.locked || additive) return
+        if (target.locked || additive) return
         const origins = selection.map((id) => {
           const found = findNode(this.state.doc.nodes, id)
           return found ? { id, x: found.node.x, y: found.node.y } : null
@@ -3319,6 +3416,13 @@ window.__ModuleLoader__.load({
       }
       .dsh-ds-layer:hover { background: var(--ds-panel-2); }
       .dsh-ds-layer.selected { background: color-mix(in srgb, var(--ds-accent) 14%, transparent); }
+      .dsh-ds-layer-guides { display: inline-flex; align-self: stretch; flex: none; pointer-events: none; }
+      .dsh-ds-layer-guides i { display: block; width: 14px; flex: none; position: relative; }
+      .dsh-ds-layer-guides i::before {
+        content: ''; position: absolute; left: 6px; top: -6px; bottom: -6px;
+        border-left: 1px solid var(--ds-line);
+      }
+      .dsh-ds-layer-count { flex: none; margin-left: auto; color: var(--ds-muted); font-size: 10px; padding: 0 4px; }
       .dsh-ds-layer.drop-inside { background: color-mix(in srgb, var(--ds-accent) 24%, transparent); box-shadow: inset 0 0 0 1px var(--ds-accent); }
       .dsh-ds-layer.drop-before { box-shadow: inset 0 2px 0 var(--ds-accent); }
       .dsh-ds-layer.drop-after { box-shadow: inset 0 -2px 0 var(--ds-accent); }
@@ -4081,8 +4185,6 @@ window.__ModuleLoader__.load({
             store.startTextEdit(node.id)
           }
         },
-        onPointerEnter: () => store.patch({ hoverId: node.id }),
-        onPointerLeave: () => { if (store.state.hoverId === node.id) store.patch({ hoverId: null }) },
       }, label, content)
     }
 
@@ -4303,6 +4405,14 @@ window.__ModuleLoader__.load({
         const point = store.screenPoint(event, rect)
         readImageFile(store, file, point)
       }
+      const onPointerMove = (event) => {
+        if (state.tool !== 'select' || store.interaction) return
+        const rect = event.currentTarget.getBoundingClientRect()
+        const point = store.screenPoint(event, rect)
+        const target = scopedTargetAtPoint(state.doc.nodes, point, state.scopeId)
+        const next = target ? target.id : null
+        if (state.hoverId !== next) store.patch({ hoverId: next })
+      }
       const editing = state.editingId ? findNode(state.doc.nodes, state.editingId) : undefined
       const hover = state.hoverId && !state.selection.includes(state.hoverId) ? absMap[state.hoverId] : null
       return h('div', {
@@ -4313,6 +4423,8 @@ window.__ModuleLoader__.load({
           backgroundSize: `${20 * state.zoom}px ${20 * state.zoom}px`,
         },
         onPointerDown,
+        onPointerMove,
+        onPointerLeave: () => { if (state.hoverId) store.patch({ hoverId: null }) },
         onDragOver: (event) => event.preventDefault(),
         onDrop,
       },
@@ -4434,7 +4546,7 @@ window.__ModuleLoader__.load({
         key: node.id,
         'data-layer-id': node.id,
         className: `dsh-ds-layer${selected ? ' selected' : ''}${drop ? ` drop-${drop}` : ''}`,
-        style: { paddingLeft: 4 + depth * 11 },
+        style: { paddingLeft: 2 },
         draggable: state.renamingId !== node.id,
         onDragStart: (event) => {
           event.stopPropagation()
@@ -4480,6 +4592,8 @@ window.__ModuleLoader__.load({
         },
         onDoubleClick: () => store.patch({ renamingId: node.id }),
       },
+        depth ? h('span', { className: 'dsh-ds-layer-guides', 'aria-hidden': true },
+          ...Array.from({ length: depth }, (_, index) => h('i', { key: index }))) : null,
         h('button', {
           type: 'button', className: 'dsh-ds-layer-caret',
           onClick: (event) => {
@@ -4511,6 +4625,7 @@ window.__ModuleLoader__.load({
             },
           })
           : h('span', { className: 'dsh-ds-layer-name' }, node.name),
+        isContainer(node) ? h('span', { className: 'dsh-ds-layer-count' }, String(node.children.length)) : null,
         h('span', { className: 'dsh-ds-layer-actions' },
           h('button', {
             type: 'button', className: `dsh-ds-mini${node.visible ? '' : ' on'}`, title: t('visible'),
@@ -4532,9 +4647,27 @@ window.__ModuleLoader__.load({
       const listRef = useRef(null)
       useEffect(() => {
         const id = state.selection.length === 1 ? state.selection[0] : null
-        if (!id || !listRef.current) return
-        const el = listRef.current.querySelector(`[data-layer-id="${id}"]`)
-        if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' })
+        if (!id) return
+        // Expand collapsed ancestors so the selected layer is visible in the tree.
+        const ancestors = []
+        let found = findNode(state.doc.nodes, id)
+        while (found && found.parent) {
+          ancestors.push(found.parent.id)
+          found = findNode(state.doc.nodes, found.parent.id)
+        }
+        if (ancestors.some((ancestor) => state.collapsed[ancestor])) {
+          const next = { ...state.collapsed }
+          for (const ancestor of ancestors) delete next[ancestor]
+          store.patch({ collapsed: next })
+        }
+        const scroll = () => {
+          if (!listRef.current) return
+          const el = listRef.current.querySelector(`[data-layer-id="${id}"]`)
+          if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' })
+        }
+        scroll()
+        const timer = setTimeout(scroll, 0)
+        return () => clearTimeout(timer)
       }, [state.selection, state.doc.activePageId])
       const rows = state.doc.nodes.slice().reverse().map((node) => h(LayerRow, {
         key: node.id, store, state, node, depth: 0, t,
@@ -5493,7 +5626,10 @@ window.__ModuleLoader__.load({
           if (event.key === 'Escape') {
             if (state.settingsOpen) store.patch({ settingsOpen: false })
             else if (state.briefOpen) store.patch({ briefOpen: false })
-            else store.patch({ selection: [], editingId: null, exportOpen: false })
+            else {
+              store.escapeSelection()
+              store.patch({ editingId: null, exportOpen: false })
+            }
             return
           }
           if (event.key === ' ') {

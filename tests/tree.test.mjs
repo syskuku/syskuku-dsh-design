@@ -10,8 +10,8 @@ const start = source.indexOf('    function findNode(nodes, id, parent = null) {'
 const end = source.indexOf('    function docBBox(doc) {')
 assert.ok(start > 0 && end > start, 'tree helpers are present in client.js')
 const slice = source.slice(start, end)
-const factory = new Function(`${slice}\nreturn { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer, nodeAtPoint, componentTargetAt }`)
-const { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer, nodeAtPoint, componentTargetAt } = factory()
+const factory = new Function(`${slice}\nreturn { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer, nodeAtPoint, componentTargetAt, scopedTargetOf, scopedTargetAtPoint, topLevelAncestorOf }`)
+const { findNode, absoluteOf, removeNodesByIds, pruneEmptyGroups, collectIds, fitGroupsBottomUp, reparentNode, dropLayerNode, isContainer, nodeAtPoint, componentTargetAt, scopedTargetOf, scopedTargetAtPoint, topLevelAncestorOf } = factory()
 
 function makeDoc() {
   const rect = (id, x, y, w = 100, h = 40) => ({ id, type: 'rect', name: id, x, y, w, h })
@@ -165,4 +165,23 @@ test('hidden components are skipped when picking a comment target', () => {
   findNode(doc.nodes, 'a').node.visible = false
   const hit = nodeAtPoint(doc.nodes, { x: 30, y: 120 })
   assert.equal(hit.id, 'g2')
+})
+
+test('Figma-like drill-down resolves targets one level at a time', () => {
+  const doc = makeDoc()
+  // at the canvas root, the top-level frame is the target
+  assert.equal(scopedTargetOf(doc.nodes, 'a', null).id, 'f1')
+  assert.equal(scopedTargetAtPoint(doc.nodes, { x: 30, y: 120 }, null).id, 'f1')
+  // once the frame is in scope, the next target is its direct child group
+  assert.equal(scopedTargetOf(doc.nodes, 'a', 'f1').id, 'g1')
+  assert.equal(scopedTargetAtPoint(doc.nodes, { x: 30, y: 120 }, 'f1').id, 'g1')
+  // inside g1 the direct child is g2
+  assert.equal(scopedTargetOf(doc.nodes, 'a', 'g1').id, 'g2')
+  // inside g2 the leaf is picked
+  assert.equal(scopedTargetOf(doc.nodes, 'a', 'g2').id, 'a')
+  // clicking background of the container returns the container itself
+  assert.equal(scopedTargetOf(doc.nodes, 'f1', 'f1').id, 'f1')
+  // a point outside the current scope falls back to its top-level ancestor
+  assert.equal(scopedTargetOf(doc.nodes, 'root', 'g2').id, 'root')
+  assert.equal(topLevelAncestorOf(doc.nodes, 'e').id, 'f1')
 })
