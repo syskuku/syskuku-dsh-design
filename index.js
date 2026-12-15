@@ -151,6 +151,10 @@ function askText(doc, cwd, selected, prompt, mode) {
   const frames = summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}`).join('、') || '无'
   const picked = selected.map((node) => `选中：${nodeLine(node)}\n${JSON.stringify(node, null, 2).slice(0, 8000)}`).join('\n\n')
   const brief = doc.brief && typeof doc.brief.text === 'string' ? doc.brief.text.trim().slice(0, 2000) : ''
+  const designSystem = typeof doc.designSystem === 'string' ? doc.designSystem.trim() : ''
+  const designContext = designSystem
+    ? ['design.md（当前设计系统，请遵循；不要忽略）：', designSystem.slice(0, 6000), ...(designSystem.length > 6000 ? ['…（已截断）'] : [])]
+    : []
   return [
     '【设计器】我在右侧的「UI 设计器」里向你提问。',
     `工作区：${cwd}`,
@@ -158,6 +162,7 @@ function askText(doc, cwd, selected, prompt, mode) {
     `设计稿：${summary.title}（v${summary.version}），画板：${frames}，图层总数：${summary.counts.total}`,
     picked || '当前没有选中图层。',
     ...(brief ? ['设计要求（节选）：', brief, ''] : []),
+    ...(designContext.length ? [...designContext, ''] : []),
     '',
     '我的问题/要求：',
     prompt,
@@ -470,7 +475,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.tools.register({
     name: 'designer',
     description:
-      'Read or edit the UI design open in DSH\'s right-sidebar UI designer. Use it when the user asks to change the design, add/remove elements, or asks about what is on the canvas. Always inspect with summary or get before a large edit. Coordinates are in the frame\'s local space; top-level shapes use the canvas space. Updates are saved immediately and appear in the sidebar. Object arguments are JSON-encoded strings.',
+      'Read or edit the UI design open in DSH\'s right-sidebar UI designer. Use it when the user asks to change the design, add/remove elements, or asks about what is on the canvas. Always inspect with summary or get before a large edit. Coordinates are in the frame\'s local space; top-level shapes use the canvas space. Node fields: every node has x,y,w,h,rotation,opacity,visible,locked,name; frame has fill,radius,clip,shadow,autoHeight,minHeight,children; rect has fill,radius,stroke,strokeWidth,shadow; ellipse has fill,stroke,strokeWidth; text has text,fontFamily,fontSize,fontWeight,lineHeight,color,align,valign; image has src,fit,radius. Always copy existing radius/fill/font values when updating other fields, and set radius explicitly (e.g. patchJson {"radius":12}) to change corners. designSystem stores design.md; follow the document\'s design.md design tokens when editing. Updates are saved immediately and appear in the sidebar. Object arguments are JSON-encoded strings.',
     // `ctx.tools.register` consumes a finished JSON Schema (it does not compile
     // the authoring DSL that `defineTool` accepts). Keep this exact shape; object
     // payloads travel as JSON strings so every provider sees a plain scalar schema.
@@ -485,8 +490,8 @@ export function apply(ctx, config = {}) {
         id: { type: 'string', description: 'Target node id for get/update/remove/duplicate/reorder.' },
         parentId: { type: 'string', description: 'Frame id for add. Omit to add at the canvas root.' },
         index: { type: 'number', description: 'Insertion or reorder index.' },
-        nodeJson: { type: 'string', description: 'JSON-encoded node object for add. type is frame|rect|ellipse|text|image; x/y/w/h and type-specific fields.' },
-        patchJson: { type: 'string', description: 'JSON-encoded fields for update, e.g. {"fill":"#ff7429","x":40}.' },
+        nodeJson: { type: 'string', description: 'JSON-encoded node object for add. type is frame|rect|ellipse|text|image; x/y/w/h plus type-specific fields such as radius, fill, stroke, text, fontFamily, fontSize, fontWeight, lineHeight, color, src, fit.' },
+        patchJson: { type: 'string', description: 'JSON-encoded fields for update, e.g. {"fill":"#ff7429","x":40,"radius":12}. radius is the corner radius in px (rect 0-400, frame 0-400).' },
         docJson: { type: 'string', description: 'JSON-encoded complete document for set: {"title":"…","canvas":{…},"nodes":[…]}.' },
         preset: { type: 'string', enum: ['desktop', 'mobile', 'tablet', 'square'], description: 'Device preset for preset.' },
         title: { type: 'string', description: 'Document title for set/preset/clear.' },

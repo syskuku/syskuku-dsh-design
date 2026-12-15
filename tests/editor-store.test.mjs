@@ -186,3 +186,22 @@ test('queue button adds the current draft and rejects empty text', () => {
   assert.equal(store.pageComments().length, 1)
   assert.equal(store.pageComments()[0].nodeId, '')
 })
+
+test('changing the default font also updates text layers that use the default font', () => {
+  const store = makeStore()
+  store.commit = (mutator) => {
+    mutator(store.state.doc)
+    store.patch({ editSeq: store.state.editSeq + 1 })
+  }
+  // a text layer with fontFamily '' = uses the default font
+  store.addShape('text', { x: 10, y: 10 })
+  const id = store.state.selection[0]
+  let text = findById(store.state.doc.nodes, id)
+  assert.equal(text.fontFamily || '', '')
+  store.setDefaultFont('Arial, sans-serif')
+  text = findById(store.state.doc.nodes, id)
+  assert.equal(text.fontFamily, 'Arial, sans-serif')
+  store.setDefaultFont('Georgia, serif')
+  text = findById(store.state.doc.nodes, id)
+  assert.equal(text.fontFamily, 'Georgia, serif')
+})

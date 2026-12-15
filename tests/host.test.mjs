@@ -148,6 +148,8 @@ test('host routes, agent handoff, and designer tool', async () => {
     assert.match(sent, /父级组件 Desktop（frame_1）/)
     assert.match(sent, /间距太大/)
     assert.doesNotMatch(sent, /^\s*3\./m)
+    assert.match(sent, /design\.md（当前设计系统/)
+    assert.match(sent, /## Colors/)
 
     followups.length = 0
     state = await call(route, 'POST', '/dsh-designer/ask', {

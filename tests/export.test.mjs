@@ -51,6 +51,34 @@ test('html export is a self-contained document with escaped content', () => {
   assert.match(html, /Noto Sans SC/)
   assert.match(html, /background:#ffffff/)
   assert.match(html, /width:390px;height:844px/)
+  // children are absolutely positioned inside their parent's div → local coordinates
+  assert.match(html, /position:absolute;left:40px;top:40px;width:390px;height:844px/)
+  assert.match(html, /position:absolute;left:20px;top:40px;width:350px;height:120px/)
+})
+
+test('html export keeps children aligned when the frame is not at the canvas origin', () => {
+  const shifted = JSON.parse(JSON.stringify(doc))
+  shifted.nodes[0].x = 1520
+  shifted.nodes[0].y = 140
+  const html = docToHtml(shifted)
+  // the frame itself is placed relative to the padded canvas, the child relative to the frame
+  assert.match(html, /position:absolute;left:40px;top:40px;width:390px;height:844px/)
+  assert.match(html, /position:absolute;left:20px;top:40px;width:350px;height:120px/)
+  assert.match(html, /position:absolute;left:20px;top:180px;width:350px;height:40px/)
+})
+
+const svgStart = source.indexOf('    function escapeXml(value) {')
+const svgEnd = source.indexOf('    function escapeHtml(value) {')
+assert.ok(svgStart > 0 && svgEnd > svgStart)
+const svgSlice = source.slice(svgStart, svgEnd)
+const svgFactory = new Function('docBBox', `${svgSlice}\nreturn { docToSvg }`)
+const { docToSvg } = svgFactory(docBBox)
+
+test('svg export is transparent behind the design (no opaque canvas background)', () => {
+  const svg = docToSvg(doc)
+  assert.match(svg, /^<svg /)
+  assert.ok(!svg.includes('fill="#eef0f3"'), 'no canvas-colour background rect')
+  assert.match(svg, /fill="#ffffff"/)
 })
 
 test('zip export writes a valid store-only zip with the expected entries', async () => {
