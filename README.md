@@ -119,3 +119,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 ## 数据存在哪
 
 设计稿按工作区保存在 `~/.dsh/designer/` 下，不写进聊天记录。同一个工作区的多个会话共用同一份设计稿；换一个工作区就是另一份设计。
+
+## 开源许可证
+
+本项目采用 MIT License，详见 [LICENSE](LICENSE)。
