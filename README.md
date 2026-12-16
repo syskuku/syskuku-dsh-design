@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/hero.png" alt="UI 设计器" width="380">
+</p>
+
 # UI 设计器（syskuku-dsh-design）
 
 在 DeepSeek Harness 的右侧栏里，打开一块像 Figma 一样的设计画布；更特别的是，它和上方的 AI 是同一个工作台里的搭档。

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-design-studio",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "private": true,
   "type": "module",
   "description": "A Figma-like UI designer in the DSH right sidebar, with an ask-the-agent composer.",
@@ -9,7 +9,7 @@
     "./store": "./store.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./assets/icon.png"
   },
   "files": [
     "index.js",
@@ -18,7 +18,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg",
+    "assets/icon.png",
+    "assets/hero.png",
     "README.md"
   ],
   "engines": {
