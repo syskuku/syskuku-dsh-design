@@ -1661,11 +1661,14 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function readStoredFlag(key) {
+    function readStoredFlag(key, fallback = false) {
       try {
-        return localStorage.getItem(key) === '1'
+        const value = localStorage.getItem(key)
+        if (value === '1') return true
+        if (value === '0') return false
+        return fallback
       } catch {
-        return false
+        return fallback
       }
     }
 
@@ -1691,7 +1694,7 @@ window.__ModuleLoader__.load({
           scopeId: null,
           tool: readStoredTool(),
           defaultFont: readStoredDefaultFont(),
-          fastMode: readStoredFlag('dsh.designer.fastMode'),
+          fastMode: readStoredFlag('dsh.designer.fastMode', true),
           zoom: 1,
           zoomFit: false,
           pan: { x: 40, y: 40 },

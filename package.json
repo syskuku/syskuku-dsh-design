@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-design-studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Syskuku Designer for DSH — a Figma-like UI designer in the DSH right sidebar, with an AI co-editor and Flutter/Dart export.",
@@ -22,6 +22,7 @@
     "docs",
     "assets/icon.png",
     "assets/hero.png",
+    "assets/screenshots",
     "README.md"
   ],
   "engines": {

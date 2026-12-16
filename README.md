@@ -6,6 +6,43 @@
 
 在 DeepSeek Harness 的右侧栏里，打开一块像 Figma 一样的设计画布；更特别的是，它和上方的 AI 是同一个工作台里的搭档。
 
+## 界面一览
+
+<p align="center"><sub>第一排是插件实机界面，其余来自配套功能演示画面；点击图片可以看原图。</sub></p>
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+  <a href="assets/screenshots/overview.png"><img src="assets/screenshots/overview.png" alt="实机界面：双画板画布与 Ask AI 工具条" width="100%"></a>
+  <p><b>双画板画布 · 实机</b><br><sub>同一份设计稿里并排编辑多个画板，底部随时 Ask AI。</sub></p>
+</td>
+<td width="50%" align="center" valign="top">
+  <a href="assets/screenshots/export-menu.png"><img src="assets/screenshots/export-menu.png" alt="实机界面：顶部导出菜单" width="100%"></a>
+  <p><b>一键导出 · 实机</b><br><sub>顶部导出菜单，HTML、SVG、PNG、PDF、Flutter 代码都能下载。</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top">
+  <a href="assets/screenshots/design-md.jpg"><img src="assets/screenshots/design-md.jpg" alt="设计要求生成 design.md" width="100%"></a>
+  <p><b>设计要求 → design.md</b><br><sub>写下色调、字体和风格要求，生成可复用的设计系统，之后 AI 会遵守它。</sub></p>
+</td>
+<td width="50%" align="center" valign="top">
+  <a href="assets/screenshots/comments.jpg"><img src="assets/screenshots/comments.jpg" alt="组件评论与待发送队列" width="100%"></a>
+  <p><b>评论与队列</b><br><sub>评论自动记录组件和父级，普通要求一起进队列，最后一次交给 AI。</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top">
+  <a href="assets/screenshots/ai-canvas.jpg"><img src="assets/screenshots/ai-canvas.jpg" alt="AI 与你在同一张画布上协作" width="100%"></a>
+  <p><b>AI 同稿协作</b><br><sub>AI 通过 designer 工具直接改同一张画布，改完实时同步。</sub></p>
+</td>
+<td width="50%" align="center" valign="top">
+  <a href="assets/screenshots/flutter.jpg"><img src="assets/screenshots/flutter.jpg" alt="设计稿与 Flutter 页面对比" width="100%"></a>
+  <p><b>设计稿 → Flutter</b><br><sub>同一份设计，换一种语言，布局、字体、颜色和圆角照样还原。</sub></p>
+</td>
+</tr>
+</table>
+
 ## 为什么选它
 
 **比 Figma 更适合国内用户**
@@ -58,7 +95,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 - **让 AI 改稿**：点画布底部的 **Ask AI**，工具条上方会出现 AI 输入框。写下要求（也可以先在画布上选中图层），点发送或按回车；AI 会直接改这块画布，改完实时出现在你眼前。
 - **评论与队列**：点 AI 框左边的气泡按钮（或选中内容浮条上的评论按钮），再点画布上的位置，会弹出评论框——它会自动认出你点的是哪个组件、它的父级组件。提交后进入 AI 框下面的「队列」。输入框旁的「加入队列」也能把当前输入存进队列；队列可以逐条删，最后点发送一次性交给 AI。
 - **设计要求与 design.md**：在「设计要求」里写下想法，点「保存」；点「AI 生成 design.md」会先保存，再把当前写的要求交给 AI 生成设计系统。以后每次提问，AI 都会记得遵守 `design.md`。
-- **快速出稿模式**：设置里打开后，向 AI 提问和生成 `design.md` 时都会自动加上“尽快出稿、减少反复思考”的约束。
+- **快速出稿模式**：**默认开启**。向 AI 提问和生成 `design.md` 时都会自动加上“尽快出稿、减少反复思考”的约束；不想用时可以在设置里关闭。
 - **逐级选择**：鼠标移到画面上会先框出最外层的画板/组合；点一下选中并显示变形工具（缩放控制点和上方小工具条）。选中画板或组合后，鼠标在里面移动会框出下一层子块；点一下进入这一层，再继续深入；按 **Esc** 逐级退回。
 - **图层与属性**：顶部工具栏的「图层」「属性」图标点一下展开对应面板，再点一下收起。图层面板里的子图层用竖线缩进显示，并显示子图层数量；画布上选中深层对象时，会自动展开并滚动到对应行。
 - **页面与缩放**：页面标签和撤销/重做在同一行，点 **＋** 新建页面；页面多到放不下会自动收成当前页的下拉框（可切换、改名、删除、新建）。点百分比可以选 50%–200% 或「适应」；旁边的方框按钮是全屏。

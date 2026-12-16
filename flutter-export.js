@@ -560,6 +560,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  cupertino_icons: ^1.0.8
 ${hasSvg ? '  flutter_svg: ^2.0.10\n' : ''}
 dev_dependencies:
   flutter_test:
