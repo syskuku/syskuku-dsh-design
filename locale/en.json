@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "UI designer",
-    "description": "Sketch and edit interfaces in the right sidebar, then hand questions or change requests to the agent.",
+    "title": "Syskuku Designer for DSH",
+    "description": "Sketch and edit interfaces in the right sidebar, co-edit with the agent, and export HTML, PDF or Flutter code.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -18,10 +18,10 @@ window.__ModuleLoader__.load({
     const WIDE_AT = 760
 
     const ZH = {
-      title: '设计器',
-      guide: 'UI 设计器',
+      title: 'Syskuku Designer for DSH',
+      guide: 'Syskuku Designer for DSH',
       guideDesc: '画界面、直接改，随时问 AI',
-      open: '打开 UI 设计器',
+      open: '打开 Syskuku Designer for DSH',
       loading: '正在读取设计稿…',
       error: '设计器暂时打不开',
       retry: '重试',
@@ -84,6 +84,9 @@ window.__ModuleLoader__.load({
       exportPdf: '下载 PDF',
       pdfExported: '已导出 PDF（{n} 页）',
       exportPdfFail: '导出 PDF 失败',
+      exportFlutter: 'Flutter 代码 (ZIP)',
+      flutterExported: '已导出 Flutter 工程',
+      flutterExportFail: '导出 Flutter 代码失败',
       copyJson: '复制 JSON',
       doc: '设计稿',
       untitled: '未命名设计',
@@ -176,7 +179,7 @@ window.__ModuleLoader__.load({
       cancel: '取消',
       settings: '设置',
       about: '关于',
-      aboutDesc: 'DSH UI 设计器 · 在右侧栏直接画界面、改稿，并随时让 AI 一起改。',
+      aboutDesc: 'Syskuku Designer for DSH · 在右侧栏直接画界面、改稿，并随时让 AI 一起改。',
       aboutHome: '项目主页',
       aboutRepo: 'GitHub 仓库',
       aboutSite: '个人网站',
@@ -242,10 +245,10 @@ window.__ModuleLoader__.load({
     }
 
     const EN = {
-      title: 'Designer',
-      guide: 'UI designer',
+      title: 'Syskuku Designer for DSH',
+      guide: 'Syskuku Designer for DSH',
       guideDesc: 'Draw, edit, and ask the agent',
-      open: 'Open UI designer',
+      open: 'Open Syskuku Designer for DSH',
       loading: 'Loading design…',
       error: 'The designer could not open',
       retry: 'Retry',
@@ -308,6 +311,9 @@ window.__ModuleLoader__.load({
       exportPdf: 'Download PDF',
       pdfExported: 'Exported PDF ({n} pages)',
       exportPdfFail: 'Could not export PDF',
+      exportFlutter: 'Flutter code (ZIP)',
+      flutterExported: 'Exported Flutter project',
+      flutterExportFail: 'Could not export Flutter code',
       copyJson: 'Copy JSON',
       doc: 'Design',
       untitled: 'Untitled design',
@@ -400,7 +406,7 @@ window.__ModuleLoader__.load({
       cancel: 'Cancel',
       settings: 'Settings',
       about: 'About',
-      aboutDesc: 'DSH UI designer: sketch and edit interfaces in the right sidebar, with the agent alongside.',
+      aboutDesc: 'Syskuku Designer for DSH: sketch and edit interfaces in the right sidebar, with the agent alongside.',
       aboutHome: 'Project home',
       aboutRepo: 'GitHub repository',
       aboutSite: 'Personal site',
@@ -1597,7 +1603,7 @@ window.__ModuleLoader__.load({
       return [
         `# ${doc.title || '未命名设计'} · 设计要点`,
         '',
-        `> 由 DSH UI 设计器生成 · ${new Date().toLocaleString('zh-CN')}`,
+        `> 由 Syskuku Designer for DSH 生成 · ${new Date().toLocaleString('zh-CN')}`,
         '',
         '## 设计要求',
         '',
@@ -3032,7 +3038,7 @@ window.__ModuleLoader__.load({
         const doc = clone(source)
         syncActivePage(doc)
         const readme = [
-          'DSH UI 设计器导出包',
+          'Syskuku Designer for DSH 导出包',
           `设计稿：${doc.title || '未命名设计'}`,
           `版本：${doc.version}`,
           '',
@@ -3250,6 +3256,29 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** Ask the Host for Flutter source files, then package them as a ZIP project. */
+      async exportFlutter(artboardId = '', name = this.safeName()) {
+        try {
+          await this.flushSave()
+          const data = await api('/flutter', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId: this.sessionId, artboardId }),
+          })
+          const project = data && data.project
+          if (!project || !Array.isArray(project.files)) throw new Error('empty Flutter project')
+          const files = []
+          for (const file of project.files) files.push({ name: file.path, data: file.content })
+          for (const asset of project.assets || []) {
+            files.push({ name: asset.path, data: bytesFromBase64(asset.base64) })
+          }
+          const blob = zipStore(files)
+          downloadBlob(`${name}-flutter.zip`, blob)
+          this.toast(this.t('flutterExported'), 'ok')
+        } catch (error) {
+          this.toast(`${this.t('flutterExportFail')}: ${error.message}`, 'error')
+        }
+      }
+
       /** A one-frame document used by the per-artboard export button. */
       artboardDoc(frameId) {
         const doc = this.state.doc
@@ -3264,7 +3293,7 @@ window.__ModuleLoader__.load({
         return sub
       }
 
-      /** Export just one artboard (frame) as html / zip / svg / png / pdf / json. */
+      /** Export just one artboard (frame) as html / zip / svg / png / pdf / json / flutter. */
       exportArtboard(frameId, format) {
         const doc = this.artboardDoc(frameId)
         if (!doc) return
@@ -3276,6 +3305,7 @@ window.__ModuleLoader__.load({
         if (format === 'svg') return this.exportSvg(doc, name)
         if (format === 'png') return this.exportPng(doc, name)
         if (format === 'pdf') return this.exportPdf(doc, name)
+        if (format === 'flutter') return this.exportFlutter(frameId, name)
         if (format === 'json') {
           downloadBlob(`${name}.json`, new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }))
         }
@@ -4484,7 +4514,7 @@ window.__ModuleLoader__.load({
             },
           }, h(Icon, { name: 'download', size: 13 })),
           open ? h('div', { className: 'dsh-ds-frame-export-menu', onPointerDown: (event) => event.stopPropagation() },
-            ...['html', 'zip', 'png', 'pdf', 'svg', 'json'].map((format) => h('button', {
+            ...['html', 'zip', 'png', 'pdf', 'svg', 'json', 'flutter'].map((format) => h('button', {
               key: format, type: 'button',
               onClick: () => { store.exportArtboard(frame.id, format); store.patch({ frameExportId: null }) },
             }, format.toUpperCase())),
@@ -5608,7 +5638,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
               h('span', { style: { color: 'var(--ds-accent)' } }, h(DesignerMark, { size: 34 })),
               h('div', null,
-                h('div', { style: { fontSize: 13, fontWeight: 600 } }, 'DSH UI 设计器'),
+                h('div', { style: { fontSize: 13, fontWeight: 600 } }, 'Syskuku Designer for DSH'),
                 h('div', { className: 'dsh-ds-muted', style: { fontSize: 11 } },
                   state.pluginVersion ? `${t('aboutAuthor')} · v${state.pluginVersion}` : t('aboutAuthor')),
               ),
@@ -5877,6 +5907,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', onClick: () => { store.exportSvg(); store.patch({ exportOpen: false }) } }, t('exportSvg')),
           h('button', { type: 'button', onClick: () => { store.exportPng(); store.patch({ exportOpen: false }) } }, t('exportPng')),
           h('button', { type: 'button', onClick: () => { store.exportPdf(); store.patch({ exportOpen: false }) } }, t('exportPdf')),
+          h('button', { type: 'button', onClick: () => { store.exportFlutter(); store.patch({ exportOpen: false }) } }, t('exportFlutter')),
           h('button', { type: 'button', onClick: () => { store.copyJson(); store.patch({ exportOpen: false }) } }, t('copyJson')),
         ) : null,
         content,

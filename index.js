@@ -21,6 +21,7 @@ import {
 } from './store.js'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { generateFlutterProject } from './flutter-export.js'
 
 export const name = 'dsh-design-studio'
 export const inject = ['webServer', 'tools', 'agents', 'workingDirectory']
@@ -153,7 +154,7 @@ function askText(doc, cwd, selected, prompt, mode) {
   const brief = doc.brief && typeof doc.brief.text === 'string' ? doc.brief.text.trim().slice(0, 2000) : ''
   const designSystem = typeof doc.designSystem === 'string' ? doc.designSystem.trim() : ''
   return [
-    '【设计器】我在右侧的「UI 设计器」里向你提问。',
+    '【Syskuku Designer for DSH】我在右侧的「Syskuku Designer for DSH」里向你提问。',
     `工作区：${cwd}`,
     `页面：${activePage ? activePage.name : '页面 1'}`,
     `设计稿：${summary.title}（v${summary.version}），画板：${frames}，图层总数：${summary.counts.total}`,
@@ -179,15 +180,39 @@ function askText(doc, cwd, selected, prompt, mode) {
 
 function toolText(value) {
   const summary = value.summary
-  if (!summary) return value.message || 'ok'
-  const lines = [
-    `设计稿：${summary.title}（v${value.version}）`,
-    `页面：${(summary.pages || []).map((page) => `${page.name}（${page.nodes} 个图层）`).join('、') || '无'}`,
-    `画板：${summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}`).join('、') || '无'}`,
-    `图层：${summary.counts.total}（画板 ${summary.counts.frame}，矩形 ${summary.counts.rect}，椭圆 ${summary.counts.ellipse}，文本 ${summary.counts.text}，图片 ${summary.counts.image}）`,
-  ]
+  const lines = []
+  if (summary) {
+    lines.push(
+      `设计稿：${summary.title}（v${value.version}）`,
+      `页面：${(summary.pages || []).map((page) => `${page.name}（${page.nodes} 个图层）`).join('、') || '无'}`,
+      `画板：${summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}`).join('、') || '无'}`,
+      `图层：${summary.counts.total}（画板 ${summary.counts.frame}，矩形 ${summary.counts.rect}，椭圆 ${summary.counts.ellipse}，文本 ${summary.counts.text}，图片 ${summary.counts.image}）`,
+    )
+  }
   if (value.node) lines.push('', JSON.stringify(value.node, null, 2))
   if (value.doc) lines.push('', JSON.stringify(value.doc, null, 2))
+  if (value.flutter) {
+    const project = value.flutter
+    lines.push(
+      '',
+      `Flutter 工程（${project.artboards.length} 个画板，${project.files.length} 个文本文件，${project.assets.length} 个图片资源）`,
+      `画板：${project.artboards.map((artboard) => `${artboard.name} → ${artboard.className}（${artboard.path || artboard.file}）`).join('、')}`,
+    )
+    for (const file of project.files) {
+      lines.push('', `--- ${file.path} ---`, file.content)
+    }
+    if (project.assets.length) {
+      lines.push('', '--- 图片资源（写入文件时按 base64 解码） ---')
+      for (const asset of project.assets) {
+        lines.push(`- ${asset.path} · ${asset.mime} · base64: ${asset.base64}`)
+      }
+    }
+    if (project.usedFonts?.length) {
+      lines.push('', `设计里用到的字体：${project.usedFonts.join('、')}。字体文件没有随代码提供；要在 Flutter 工程中使用，请在 pubspec.yaml 的 flutter.fonts 里注册，或把 Text 样式的 fontFamily 换成可用字体。`)
+    }
+    if (project.usesSvg) lines.push('', '包含 SVG 图片：pubspec.yaml 已加入 flutter_svg 依赖，并在对应的 artboard 文件中 import。')
+  }
+  if (!lines.length) return value.message || 'ok'
   return lines.join('\n')
 }
 
@@ -290,6 +315,16 @@ function toolResult(store, cwd, action, args, exec) {
         return summarizeDoc(draft)
       })
       return { ok: true, version: result.version, summary: result.result }
+    }
+    if (action === 'flutter') {
+      const artboardId = typeof args.id === 'string' ? args.id.trim() : ''
+      try {
+        const flutter = generateFlutterProject(doc, { artboardId })
+        return { ok: true, version: doc.version, flutter }
+      } catch (error) {
+        if (error && error.code === 'not-found') throw new DesignerError('not-found', error.message)
+        throw new DesignerError('invalid-export', error && error.message ? error.message : String(error))
+      }
     }
     throw new DesignerError('unsupported', `unknown designer action "${action}"`)
   })()
@@ -465,6 +500,23 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, { ok: true, queued: true, version: doc.version })
           return
         }
+        if (url.pathname === `${ROUTE}/flutter`) {
+          if (req.method !== 'POST') {
+            throw new DesignerError('unsupported', 'use POST to generate the Flutter project')
+          }
+          const body = await readJsonBody(req)
+          const { cwd } = locate(body.sessionId)
+          const doc = await store.load(cwd)
+          try {
+            const project = generateFlutterProject(doc, {
+              artboardId: typeof body.artboardId === 'string' ? body.artboardId : '',
+            })
+            sendJson(res, 200, { ok: true, version: doc.version, project })
+          } catch (error) {
+            throw new DesignerError('invalid-export', error && error.message ? error.message : String(error))
+          }
+          return
+        }
         throw new DesignerError('not-found', `no route for ${url.pathname}`)
       } catch (error) {
         fail(res, error)
@@ -475,7 +527,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.tools.register({
     name: 'designer',
     description:
-      'Read or edit the UI design open in DSH\'s right-sidebar UI designer. Use it when the user asks to change the design, add/remove elements, or asks about what is on the canvas. Always inspect with summary or get before a large edit. Coordinates are in the frame\'s local space; top-level shapes use the canvas space. Node fields: every node has x,y,w,h,rotation,opacity,visible,locked,name; frame has fill,radius,clip,shadow,autoHeight,minHeight,children; rect has fill,radius,stroke,strokeWidth,shadow; ellipse has fill,stroke,strokeWidth; text has text,fontFamily,fontSize,fontWeight,lineHeight,color,align,valign; image has src,fit,radius. Always copy existing radius/fill/font values when updating other fields, and set radius explicitly (e.g. patchJson {"radius":12}) to change corners. designSystem stores design.md; follow the document\'s design.md design tokens when editing. Updates are saved immediately and appear in the sidebar. Object arguments are JSON-encoded strings.',
+      'Read or edit the UI design open in DSH\'s right-sidebar Syskuku Designer for DSH. Use it when the user asks to change the design, add/remove elements, or asks about what is on the canvas. Always inspect with summary or get before a large edit. Coordinates are in the frame\'s local space; top-level shapes use the canvas space. Node fields: every node has x,y,w,h,rotation,opacity,visible,locked,name; frame has fill,radius,clip,shadow,autoHeight,minHeight,children; rect has fill,radius,stroke,strokeWidth,shadow; ellipse has fill,stroke,strokeWidth; text has text,fontFamily,fontSize,fontWeight,lineHeight,color,align,valign; image has src,fit,radius. Always copy existing radius/fill/font values when updating other fields, and set radius explicitly (e.g. patchJson {"radius":12}) to change corners. designSystem stores design.md; follow the document\'s design.md design tokens when editing. Updates are saved immediately and appear in the sidebar. To give the user ready-to-use Flutter/Dart code, call action="flutter" with no id to get every visible artboard as a Flutter project (lib/main.dart, lib/artboards/*.dart, widgets, pubspec.yaml, images); pass id of one frame from summary to get just that artboard and keep the answer short. The flutter action is read-only and returns complete file contents so you can save or adapt them. Object arguments are JSON-encoded strings.',
     // `ctx.tools.register` consumes a finished JSON Schema (it does not compile
     // the authoring DSL that `defineTool` accepts). Keep this exact shape; object
     // payloads travel as JSON strings so every provider sees a plain scalar schema.
@@ -484,10 +536,10 @@ export function apply(ctx, config = {}) {
       properties: {
         action: {
           type: 'string',
-          enum: ['summary', 'get', 'add', 'update', 'remove', 'duplicate', 'reorder', 'set', 'preset', 'clear', 'designSystem'],
-          description: 'summary/get read; add/update/remove/duplicate/reorder change one node; set replaces the whole document; preset adds a device frame to the canvas; clear empties it; designSystem saves the generated design.md.',
+          enum: ['summary', 'get', 'add', 'update', 'remove', 'duplicate', 'reorder', 'set', 'preset', 'clear', 'designSystem', 'flutter'],
+          description: 'summary/get read; add/update/remove/duplicate/reorder change one node; set replaces the whole document; preset adds a device frame to the canvas; clear empties it; designSystem saves the generated design.md; flutter reads the current design as ready-to-use Flutter project code (optional id = one artboard frame).',
         },
-        id: { type: 'string', description: 'Target node id for get/update/remove/duplicate/reorder.' },
+        id: { type: 'string', description: 'Target node id for get/update/remove/duplicate/reorder, or the artboard frame id for flutter. Omit id on flutter to get every visible artboard.' },
         parentId: { type: 'string', description: 'Frame id for add. Omit to add at the canvas root.' },
         index: { type: 'number', description: 'Insertion or reorder index.' },
         nodeJson: { type: 'string', description: 'JSON-encoded node object for add. type is frame|rect|ellipse|text|image; x/y/w/h plus type-specific fields such as radius, fill, stroke, text, fontFamily, fontSize, fontWeight, lineHeight, color, src, fit.' },

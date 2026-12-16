@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/hero.png" alt="UI 设计器" width="380">
+  <img src="assets/hero.png" alt="Syskuku Designer for DSH" width="380">
 </p>
 
-# UI 设计器（syskuku-dsh-design）
+# Syskuku Designer for DSH
 
 在 DeepSeek Harness 的右侧栏里，打开一块像 Figma 一样的设计画布；更特别的是，它和上方的 AI 是同一个工作台里的搭档。
 
@@ -15,6 +15,7 @@
 - **AI 连接不用买 MCP**：不用额外付费购买 MCP，也不用通过 REST API 把设计稿搬来搬去。
 - **和 DSH 原生相连**：画布和对话就在同一个窗口，没有割裂感；设计稿、选中的图层、评论和 `design.md` 都是当前 AI 的上下文。
 - **转代码几乎无损**：导出的 HTML 保留原来的文字、字体、颜色、圆角、图片和布局坐标，可以直接当页面代码使用。
+- **Flutter / Dart 工程一键导出**：导出菜单支持生成完整的 Flutter 工程代码（ZIP）——每个画板一个独立 Widget 类，含 `lib/main.dart`、`pubspec.yaml`、图片资源和冒烟测试，支持 SVG 图片、文字样式、圆角、阴影、透明度；AI 也可以直接向设计器获取这份代码。
 - **支持 DSH 链接式体验**：作为 DSH 插件原生运行，从右侧栏、会话标题栏直接进入。
 
 **比 OpenDesign 更轻、更稳**
@@ -26,6 +27,8 @@
 **最核心的一点：AI 真的和你坐在同一张画布上**
 
 AI 不是拿一张截图来“猜”你的设计。它通过 `designer` 工具直接读写同一份设计稿，改完以后画布自动刷新——不用导出、不用复制粘贴、不用刷新。
+
+要写 Flutter / Dart 代码时，**直接让 DSH 里的 AI 向设计器要代码**：例如说“把这个设计稿转成 Flutter 代码”。AI 会调用 `designer` 工具的 `flutter` 动作，拿到当前画板的完整工程源码、每个画板的类名和资源清单，再继续帮你保存或改写项目代码；也可以传入单个画板 id 只取指定的那一页。
 
 ## 安装
 
@@ -47,7 +50,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 
 ## 打开
 
-- 右侧栏的 **+** / 起始页里点 **UI 设计器**。
+- 右侧栏的 **+** / 起始页里点 **Syskuku Designer for DSH**。
 - 或者在对话标题栏点设计器图标。
 
 ## 怎么用
@@ -59,7 +62,8 @@ pnpm add github:syskuku/syskuku-dsh-design
 - **逐级选择**：鼠标移到画面上会先框出最外层的画板/组合；点一下选中并显示变形工具（缩放控制点和上方小工具条）。选中画板或组合后，鼠标在里面移动会框出下一层子块；点一下进入这一层，再继续深入；按 **Esc** 逐级退回。
 - **图层与属性**：顶部工具栏的「图层」「属性」图标点一下展开对应面板，再点一下收起。图层面板里的子图层用竖线缩进显示，并显示子图层数量；画布上选中深层对象时，会自动展开并滚动到对应行。
 - **页面与缩放**：页面标签和撤销/重做在同一行，点 **＋** 新建页面；页面多到放不下会自动收成当前页的下拉框（可切换、改名、删除、新建）。点百分比可以选 50%–200% 或「适应」；旁边的方框按钮是全屏。
-- **导出**：顶部下载图标可以导出整份设计（HTML、ZIP、JSON、SVG、PNG、PDF 和可重新导入的设计文件）；每个画板右上角也有一个下载图标，可以只导出那一个画板（HTML / ZIP / PNG / PDF / SVG / JSON）。
+- **导出**：顶部下载图标可以导出整份设计（HTML、ZIP、JSON、SVG、PNG、PDF、Flutter 代码 ZIP 和可重新导入的设计文件）；每个画板右上角也有一个下载图标，可以只导出那一个画板（HTML / ZIP / PNG / PDF / SVG / JSON / Flutter）。
+- **Flutter 代码**：点「Flutter 代码 (ZIP)」会下载一个可直接用于 Flutter 项目的包：`lib/main.dart` 入口、`lib/artboards/artboard_01.dart` 等每个画板一个 Widget 类、`lib/widgets/design_stage.dart` 适配组件、`test/smoke_test.dart` 冒烟测试、`assets/images/`、`pubspec.yaml`。SVG 图片会自动使用 `flutter_svg`。
 
 ## 功能一览
 

@@ -1,4 +1,4 @@
-# UI 设计器（syskuku-dsh-design）
+# Syskuku Designer for DSH
 
 ## 安装
 
@@ -12,7 +12,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 
 ## 入口
 
-- 右侧栏的起始页 / **+** 菜单里选择 **UI 设计器**。
+- 右侧栏的起始页 / **+** 菜单里选择 **Syskuku Designer for DSH**。
 - 对话标题栏的画笔图标。
 - 打开后会以标签页形式留在右侧栏，可全屏编辑。
 
@@ -34,7 +34,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 - 历史：撤销/重做、复制/粘贴、删除、复制图层。
 - 视图：滚轮平移、Ctrl/⌘ + 滚轮缩放；百分比按钮下拉可选 50/75/100/125/150/200% 或“适应”（选了“适应”后按钮显示“适应”二字）；旁边的方框按钮是全屏（真实全屏编辑），不是适应画布。
 - 顶部工具栏：页面标签与新建页面按钮（只有加号）和撤销/重做等按钮在同一行。
-- 导出：HTML（自包含，窄窗口自动缩放，右侧不会被裁掉）、ZIP（`index.html` + `design.json` + `README.txt`）、JSON、SVG、PNG；复制 JSON。每个画板右上角、画框上方有一个图标（无文字）的导出按钮，可单独导出该画板（HTML / ZIP / PNG / SVG / JSON）。
+- 导出：HTML（自包含，窄窗口自动缩放，右侧不会被裁掉）、ZIP、JSON、SVG、PNG、PDF（每个可见画板一页）、Flutter 工程 ZIP（`lib/main.dart`、每个画板一个 `artboard_XX.dart` Widget、`pubspec.yaml`、图片资源和冒烟测试；SVG 图片自动使用 `flutter_svg`）；复制 JSON。每个画板右上角、画框上方有一个图标（无文字）的导出按钮，可单独导出该画板。
 - 侧栏：顶部工具栏有图层 / 属性两个图标按钮，点一下展开对应侧栏；属性面板不再有“收起/展开”的底部两态。药丸样式只用于 AI 框和底部工具条，弹出菜单与面板仍是普通圆角。
 - 设计文件：`.syskukudesign` 是未压缩 ZIP 容器，包含 `syskukudesign.json`（清单）、`design.json`、`assets/images/` 里的图片，可选 `fonts/` 里的字体；导出时可选择是否包含当前字体，重新导入会还原图片并把字体注册到页面。旧的 `.dshdesign` 仍可导入。
 
@@ -60,7 +60,6 @@ AI 在左侧对话里回答。如果这是改稿要求，它可以直接调用 `
 - 每个工作区一份设计稿，保存在 `~/.dsh/designer/` 下的 JSON 文件；不写入会话记录。
 - 同一工作区的多个会话共享同一份设计稿。
 - 图片以 data URL 内嵌，单张上限 2 MB；整份文档上限约 16 MB。
-- 第一版不包含：组件/变体、自动布局、原型交互、多人协作、多页面、Figma 文件导入、代码生成。
 - 设计器的 HTTP 接口由插件 Host 端提供，只在当前 DSH Web 页面同源可用；如果页面来自 `file://`，接口可能不可达。
 
 ## 模型侧
@@ -71,5 +70,6 @@ AI 在左侧对话里回答。如果这是改稿要求，它可以直接调用 `
 - `add` / `update` / `remove` / `duplicate` / `reorder`：修改图层。
 - `set` 替换整份设计稿；`preset` 在画布上追加一个设备画板；`clear` 清空。
 - `designSystem` 保存 AI 生成的 design.md Markdown。
+- `flutter` 读取当前设计稿生成的 Flutter 工程源码（可选 `id` 指定一个画板）；该动作只读、不修改设计稿。
 
 坐标使用图层的父级坐标；顶层图形使用画布坐标。

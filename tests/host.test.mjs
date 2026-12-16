@@ -183,6 +183,59 @@ test('host routes, agent handoff, and designer tool', async () => {
   }
 })
 
+test('host exposes Flutter project code through the HTTP route and the designer tool', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-flutter-'))
+  try {
+    const cwd = path.join(root, 'workspace')
+    const { ctx, captured } = makeContext(cwd)
+    apply(ctx, { dataDir: root })
+    const route = captured.routes[0]
+    const tool = captured.tools[0]
+    const frame = {
+      id: 'screen_1', type: 'frame', name: '首页', x: 0, y: 0, w: 390, h: 844,
+      fill: '#ffffff', radius: 16, clip: true, shadow: false, opacity: 1, rotation: 0, visible: true, locked: false,
+      children: [
+        { id: 'title_1', type: 'text', name: '标题', x: 20, y: 40, w: 350, h: 40, text: '你好 Flutter', fontFamily: '"Noto Sans SC", sans-serif', fontSize: 24, fontWeight: 600, lineHeight: 1.4, color: '#1f2328', align: 'left', valign: 'top', opacity: 1, rotation: 0, visible: true, locked: false },
+        { id: 'button_1', type: 'rect', name: '按钮', x: 20, y: 120, w: 200, h: 48, fill: '#ff7429', radius: 12, stroke: '', strokeWidth: 1, shadow: false, opacity: 1, rotation: 0, visible: true, locked: false },
+      ],
+    }
+    let state = await call(route, 'PUT', '/dsh-designer/doc', {
+      sessionId: 's1', baseVersion: 1, doc: { title: 'Flutter 示例', canvas: { background: '#eef0f3' }, nodes: [frame] },
+    })
+    assert.equal(state.body.ok, true)
+
+    state = await call(route, 'POST', '/dsh-designer/flutter', { sessionId: 's1' })
+    assert.equal(state.body.ok, true)
+    assert.equal(state.body.project.format, 'syskuku-flutter-project')
+    assert.equal(state.body.project.artboards[0].className, 'Artboard01')
+    const main = state.body.project.files.find((file) => file.path === 'lib/main.dart')
+    assert.ok(main && /home: const Artboard01\(\)/.test(main.content))
+    const screen = state.body.project.files.find((file) => file.path.endsWith('artboard_01.dart'))
+    assert.ok(screen && /fontFamily: 'Noto Sans SC'/.test(screen.content))
+    assert.ok(screen && screen.content.includes("'你好 Flutter'"))
+
+    const exec = { agent: { session: { cwd } } }
+    const fromTool = await tool.execute({ action: 'flutter', id: 'screen_1' }, exec)
+    assert.equal(fromTool.ok, true)
+    assert.equal(fromTool.flutter.artboards.length, 1)
+    assert.equal(fromTool.version, state.body.version)
+    const text = tool.output.render({ action: 'flutter' }, fromTool)[0].text
+    assert.match(text, /--- lib\/main\.dart ---/)
+    assert.match(text, /class Artboard01 extends StatelessWidget/)
+    assert.match(text, /Syskuku Designer for DSH/)
+
+    state = await call(route, 'POST', '/dsh-designer/flutter', { sessionId: 's1', artboardId: 'not-a-frame' })
+    assert.equal(state.body.ok, false)
+    assert.equal(state.body.code, 'invalid-export')
+
+    // The flutter action is read-only and leaves the document version untouched.
+    const unchanged = await tool.execute({ action: 'summary' }, exec)
+    assert.equal(unchanged.version, fromTool.version)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('version comparison handles releases and prereleases', () => {
   assert.equal(compareVersions('0.1.5', '0.1.5'), 0)
   assert.equal(compareVersions('v0.1.6', '0.1.5'), 1)

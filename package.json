@@ -1,13 +1,14 @@
 {
   "name": "@local/dsh-design-studio",
-  "version": "0.1.27",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "A Figma-like UI designer in the DSH right sidebar, with an ask-the-agent composer.",
+  "description": "Syskuku Designer for DSH — a Figma-like UI designer in the DSH right sidebar, with an AI co-editor and Flutter/Dart export.",
   "exports": {
     ".": "./index.js",
     "./store": "./store.js",
     "./client": "./client.js",
+    "./flutter-export": "./flutter-export.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./assets/icon.png"
   },
@@ -15,6 +16,7 @@
     "index.js",
     "store.js",
     "client.js",
+    "flutter-export.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
