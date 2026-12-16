@@ -23,6 +23,7 @@
     "assets/icon.png",
     "assets/hero.png",
     "assets/screenshots",
+    "screenshots.json",
     "README.md"
   ],
   "engines": {
