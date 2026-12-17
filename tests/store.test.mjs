@@ -4,8 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
+  APP_VERSION,
   ConflictError,
   DocStore,
+  MIN_READER_VERSION,
+  SCHEMA_VERSION,
   addNode,
   createPresetDoc,
   duplicateNode,
@@ -129,4 +132,113 @@ test('transparent fills survive document normalization', () => {
   doc.nodes[0].fill = 'transparent'
   const normalized = normalizeDoc(doc)
   assert.equal(normalized.nodes[0].fill, 'transparent')
+})
+
+test('vector paths keep rounded corners, handles, image fills and adjustable shadows', () => {
+  const doc = createPresetDoc('mobile')
+  const points = [
+    { x: 0, y: 0, radius: 16 },
+    { x: 1, y: 0, radius: 8, outX: 0.18, outY: 0.3, inX: -0.18, inY: -0.3 },
+    { x: 0.72, y: 1, radius: 6 },
+    { x: 0.2, y: 0.82, radius: 4 },
+  ]
+  const path = addNode(doc, {
+    type: 'path', name: 'Wave', x: 20, y: 30, w: 180, h: 120,
+    fill: '#112233', stroke: '#445566', strokeWidth: 3, points, closed: true,
+    fillImage: { src: 'data:image/png;base64,AAAA', fit: 'contain' },
+    shadow: true, shadowX: -4, shadowY: 9, shadowBlur: 18, shadowSpread: -2, shadowColor: '#224466', shadowOpacity: 0.35,
+  }, doc.nodes[0].id)
+  assert.equal(path.type, 'path')
+  assert.equal(path.points.length, 4)
+  assert.equal(path.points[0].radius, 16)
+  assert.equal(path.points[1].outX, 0.18)
+  assert.equal(path.points[1].inY, -0.3)
+  assert.equal(path.closed, true)
+  assert.equal(path.fillImage.fit, 'contain')
+  assert.equal(path.shadowSpread, -2)
+  assert.equal(path.shadowOpacity, 0.35)
+  assert.equal(summarizeDoc(doc).counts.path, 1)
+
+  updateNode(doc, path.id, {
+    fillImage: { src: 'https://example.com/cover.png', fit: 'fill' },
+    points: [{ x: 0, y: 0, radius: 3 }, { x: 0.5, y: 0.5, radius: 2 }, { x: 1, y: 1 }],
+    closed: false, shadowSpread: 6, shadowColor: '#abcdef',
+  })
+  const updated = findNode(doc.nodes, path.id).node
+  assert.equal(updated.fillImage.fit, 'fill')
+  assert.equal(updated.points[2].radius, 0)
+  assert.equal(updated.closed, false)
+  assert.equal(updated.shadowSpread, 6)
+  assert.equal(updated.shadowColor, '#abcdef')
+})
+
+test('multi-target comments keep shared questions and legacy single-target fields', () => {
+  const doc = createPresetDoc('mobile')
+  doc.comments = [
+    {
+      id: 'c1', nodeId: 'n1', nodeName: '按钮', parentId: 'f1', parentName: '表单', text: '两个一起改', x: 10, y: 20,
+      targets: [
+        { nodeId: 'n1', nodeName: '按钮', parentId: 'f1', parentName: '表单' },
+        { nodeId: 'n2', nodeName: '标签', parentId: 'f1', parentName: '表单' },
+      ],
+    },
+    { id: 'c2', nodeId: 'n3', nodeName: '旧评论', parentId: 'f1', parentName: '表单', text: '保留旧结构', x: 1, y: 2 },
+  ]
+  const normalized = normalizeDoc(doc)
+  assert.equal(normalized.comments[0].targets.length, 2)
+  assert.deepEqual(normalized.comments[0].targets.map((target) => target.nodeId), ['n1', 'n2'])
+  assert.equal(normalized.comments[0].nodeId, 'n1')
+  assert.equal(normalized.comments[1].targets.length, 1)
+  assert.equal(normalized.comments[1].targets[0].nodeId, 'n3')
+  assert.equal(normalized.comments[1].targets[0].parentName, '表单')
+})
+
+test('documents carry writer metadata and old schemas remain readable', () => {
+  const current = createPresetDoc('mobile')
+  assert.equal(current.schema, SCHEMA_VERSION)
+  assert.equal(current.appVersion, APP_VERSION)
+  assert.equal(current.minReaderVersion, MIN_READER_VERSION)
+
+  const legacyWithoutSchema = createPresetDoc('mobile')
+  delete legacyWithoutSchema.schema
+  delete legacyWithoutSchema.appVersion
+  delete legacyWithoutSchema.minReaderVersion
+  legacyWithoutSchema.version = 7
+  const migrated = normalizeDoc(legacyWithoutSchema)
+  assert.equal(migrated.schema, SCHEMA_VERSION)
+  assert.equal(migrated.version, 7, 'format upgrades do not reset the revision counter')
+  assert.equal(migrated.appVersion, APP_VERSION)
+  assert.equal(migrated.minReaderVersion, MIN_READER_VERSION)
+
+  const oldSchema = normalizeDoc({ schema: 1, version: 3, title: '旧稿', nodes: [] })
+  assert.equal(oldSchema.schema, SCHEMA_VERSION)
+  assert.equal(oldSchema.title, '旧稿')
+})
+
+test('newer schemas and reader requirements ask for a plugin update', () => {
+  assert.throws(
+    () => normalizeDoc({ schema: SCHEMA_VERSION + 1, nodes: [] }),
+    (error) => error.code === 'update-required' && error.details.fileSchema === SCHEMA_VERSION + 1,
+  )
+  assert.throws(
+    () => normalizeDoc({ schema: 2, minReaderVersion: '99.0.0', nodes: [] }),
+    (error) => error.code === 'update-required' && error.details.minReaderVersion === '99.0.0',
+  )
+  assert.doesNotThrow(() => normalizeDoc({ schema: 2, minReaderVersion: APP_VERSION, nodes: [] }))
+})
+
+test('reading a newer on-disk document keeps its update-required code', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-studio-newer-'))
+  try {
+    const cwd = path.join(root, 'workspace')
+    const store = new DocStore({ root })
+    await store.write(cwd, { schema: SCHEMA_VERSION + 1, version: 4, title: '来自未来', nodes: [] })
+    const reader = new DocStore({ root })
+    await assert.rejects(
+      () => reader.read(cwd),
+      (error) => error instanceof Error && error.code === 'update-required',
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

@@ -206,10 +206,182 @@ function fitName(fit) {
 function shadowExpression(node) {
   if (!node.shadow) return ''
   const frame = node.type === 'frame'
-  return `BoxShadow(color: Color(0x1F0F172A), offset: Offset(0, ${frame ? 12 : 8}), blurRadius: ${frame ? 30 : 22})`
+  const read = (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback)
+  const x = read(node.shadowX, 0)
+  const y = read(node.shadowY, frame ? 12 : 8)
+  const blur = Math.max(0, read(node.shadowBlur, frame ? 30 : 22))
+  const spread = read(node.shadowSpread, 0)
+  const opacity = Math.max(0, Math.min(1, read(node.shadowOpacity, 0.12)))
+  const raw = flutterColor(node.shadowColor || '#0f172a', 'Color(0xFF0F172A)') || 'Color(0xFF0F172A)'
+  const match = /^Color\(0x([0-9A-Fa-f]{8})\)$/.exec(raw)
+  let color = raw
+  if (match) {
+    const hex = match[1].toUpperCase()
+    const alpha = Math.round(parseInt(hex.slice(0, 2), 16) * opacity).toString(16).padStart(2, '0').toUpperCase()
+    color = `Color(0x${alpha}${hex.slice(2)})`
+  }
+  const args = [`color: ${color}`, `offset: Offset(${num(x)}, ${num(y)})`, `blurRadius: ${num(blur)}`]
+  if (spread) args.push(`spreadRadius: ${num(spread)}`)
+  return `BoxShadow(${args.join(', ')})`
 }
 
-function decorationExpression(node, ctx) {
+/**
+ * Build the Dart path expression for a normalized Designer polygon/path.
+ * The geometry mirrors pathDForPoints in client.js: straight segments,
+ * optional cubic handles and a quadratic corner smoothing radius.
+ */
+function dartPathExpression(node) {
+  const source = Array.isArray(node.points) ? node.points : []
+  if (source.length < 2) return 'Path()'
+  const w = Number(node.w) || 0
+  const h = Number(node.h) || 0
+  const f = (value) => num(Number(value || 0), 3)
+  const closed = node.closed !== false
+  const anchors = source.map((point) => ({
+    x: Number(point.x) * w,
+    y: Number(point.y) * h,
+    point,
+  }))
+  const hasIn = (point) => Number.isFinite(Number(point.inX)) && Number.isFinite(Number(point.inY))
+  const hasOut = (point) => Number.isFinite(Number(point.outX)) && Number.isFinite(Number(point.outY))
+  const absIn = (i) => (hasIn(source[i])
+    ? { x: (source[i].x + Number(source[i].inX)) * w, y: (source[i].y + Number(source[i].inY)) * h }
+    : null)
+  const absOut = (i) => (hasOut(source[i])
+    ? { x: (source[i].x + Number(source[i].outX)) * w, y: (source[i].y + Number(source[i].outY)) * h }
+    : null)
+  const rounded = anchors.map((anchor, i) => {
+    if (!(closed || (i > 0 && i < anchors.length - 1))) return false
+    const radius = Number(source[i].radius) || 0
+    return radius > 0 && !absIn(i) && !absOut(i)
+  })
+  const trimBefore = anchors.map((anchor) => ({ x: anchor.x, y: anchor.y }))
+  const trimAfter = anchors.map((anchor) => ({ x: anchor.x, y: anchor.y }))
+  for (let i = 0; i < anchors.length; i += 1) {
+    if (!rounded[i]) continue
+    const prev = closed ? (i - 1 + anchors.length) % anchors.length : i - 1
+    const next = closed ? (i + 1) % anchors.length : i + 1
+    if (prev < 0 || next >= anchors.length) { rounded[i] = false; continue }
+    const dPrev = Math.hypot(anchors[prev].x - anchors[i].x, anchors[prev].y - anchors[i].y)
+    const dNext = Math.hypot(anchors[next].x - anchors[i].x, anchors[next].y - anchors[i].y)
+    const radius = Math.min(Number(source[i].radius) || 0, dPrev * 0.45, dNext * 0.45)
+    if (dPrev > 0 && dNext > 0) {
+      trimBefore[i] = {
+        x: anchors[i].x + (anchors[prev].x - anchors[i].x) * radius / dPrev,
+        y: anchors[i].y + (anchors[prev].y - anchors[i].y) * radius / dPrev,
+      }
+      trimAfter[i] = {
+        x: anchors[i].x + (anchors[next].x - anchors[i].x) * radius / dNext,
+        y: anchors[i].y + (anchors[next].y - anchors[i].y) * radius / dNext,
+      }
+    }
+  }
+  const start = rounded[0] ? trimBefore[0] : anchors[0]
+  let expression = `Path()..moveTo(${f(start.x)}, ${f(start.y)})`
+  const line = (target) => {
+    expression += `..lineTo(${f(target.x)}, ${f(target.y)})`
+  }
+  const cubic = (c1, c2, target) => {
+    expression += `..cubicTo(${f(c1.x)}, ${f(c1.y)}, ${f(c2.x)}, ${f(c2.y)}, ${f(target.x)}, ${f(target.y)})`
+  }
+  const quad = (control, target) => {
+    expression += `..quadraticBezierTo(${f(control.x)}, ${f(control.y)}, ${f(target.x)}, ${f(target.y)})`
+  }
+  if (closed) {
+    for (let i = 0; i < anchors.length; i += 1) {
+      if (rounded[i]) quad(anchors[i], trimAfter[i])
+      const next = (i + 1) % anchors.length
+      const target = rounded[next] ? trimBefore[next] : anchors[next]
+      const c1 = absOut(i) || (rounded[i] ? trimAfter[i] : anchors[i])
+      const c2 = absIn(next) || target
+      if (absOut(i) || absIn(next)) cubic(c1, c2, target)
+      else line(target)
+    }
+    expression += '..close()'
+    return expression
+  }
+  for (let i = 0; i < anchors.length - 1; i += 1) {
+    const next = i + 1
+    const target = rounded[next] ? trimBefore[next] : anchors[next]
+    const c1 = absOut(i) || (rounded[i] ? trimAfter[i] : anchors[i])
+    const c2 = absIn(next) || target
+    if (absOut(i) || absIn(next)) cubic(c1, c2, target)
+    else line(target)
+    if (rounded[next]) quad(anchors[next], trimAfter[next])
+  }
+  return expression
+}
+
+/**
+ * Resolve a shape's fill image to either a Dart ImageProvider expression
+ * (raster) or a full-size SVG widget (flutter_svg). Returns null when empty.
+ */
+function fillImageProvider(node, ctx, artboard) {
+  const source = node && node.fillImage
+  const src = source && typeof source.src === 'string' ? source.src.trim() : ''
+  if (!src) return null
+  const fit = fitName(source.fit)
+  let raster = null
+  let svg = null
+  if (src.startsWith('data:')) {
+    const parsed = parseDataUrl(src)
+    if (!parsed) return null
+    let asset = ctx.assetBySrc.get(src)
+    if (!asset) {
+      const extension = MIME_EXTENSION[parsed.mime] || 'img'
+      const file = `image_${String(ctx.assets.length + 1).padStart(2, '0')}.${extension}`
+      asset = {
+        path: `assets/images/${file}`,
+        mime: parsed.mime,
+        base64: parsed.base64,
+        nodeId: node.id,
+        name: node.name || '',
+      }
+      ctx.assetBySrc.set(src, asset)
+      ctx.assets.push(asset)
+    }
+    if (parsed.mime === 'image/svg+xml') {
+      artboard.usesSvg = true
+      svg = widget('SvgPicture.asset', {
+        positional: [dartString(asset.path)],
+        named: [{ key: 'fit', value: fit }, { key: 'alignment', value: 'Alignment.center' }],
+      })
+    } else {
+      raster = `AssetImage(${dartString(asset.path)})`
+    }
+  } else if (/^https?:\/\//i.test(src)) {
+    if (/\.svg(?:\?|#|$)/i.test(src)) {
+      artboard.usesSvg = true
+      svg = widget('SvgPicture.network', {
+        positional: [dartString(src)],
+        named: [{ key: 'fit', value: fit }, { key: 'alignment', value: 'Alignment.center' }],
+      })
+    } else {
+      raster = `NetworkImage(${dartString(src)})`
+    }
+  } else {
+    raster = `AssetImage(${dartString(src)})`
+  }
+  return { raster, svg, fit }
+}
+
+function svgFillOverlay(node, ctx, artboard) {
+  if (!node || !node.fillImage || !node.fillImage.src) return null
+  const info = fillImageProvider(node, ctx, artboard)
+  if (!info || !info.svg) return null
+  let clipped = info.svg
+  if (node.type === 'ellipse') {
+    clipped = widget('ClipOval', { child: clipped })
+  } else if (Number(node.radius) > 0) {
+    clipped = widget('ClipRRect', {
+      named: [{ key: 'borderRadius', value: `BorderRadius.circular(${num(node.radius)})` }],
+      child: clipped,
+    })
+  }
+  return widget('Positioned.fill', { child: clipped })
+}
+
+function decorationExpression(node, ctx, artboard) {
   const args = []
   const color = flutterColor(node.fill)
   if (color) args.push({ key: 'color', value: color })
@@ -227,6 +399,15 @@ function decorationExpression(node, ctx) {
   }
   const shadow = shadowExpression(node)
   if (shadow) args.push({ key: 'boxShadow', value: `[${shadow}]` })
+  if (node.fillImage && node.fillImage.src) {
+    const image = fillImageProvider(node, ctx, artboard)
+    if (image && image.raster) {
+      args.push({
+        key: 'image',
+        value: `DecorationImage(image: ${image.raster}, fit: ${image.fit}, alignment: Alignment.center)`,
+      })
+    }
+  }
   if (!args.length) return null
   return widget('BoxDecoration', { named: args })
 }
@@ -351,11 +532,13 @@ function imageVisual(node, ctx, artboard) {
   return image
 }
 
-function stackChildren(children, ctx, artboard) {
-  if (!Array.isArray(children) || !children.length) return null
-  const rendered = children.filter((node) => node && node.visible !== false).map((node) => renderNode(node, ctx, artboard))
-  if (!rendered.length) return null
-  return widget('Stack', { named: [{ key: 'clipBehavior', value: 'Clip.none' }], children: rendered })
+function stackChildren(children, ctx, artboard, leading = []) {
+  const rendered = Array.isArray(children)
+    ? children.filter((node) => node && node.visible !== false).map((node) => renderNode(node, ctx, artboard))
+    : []
+  const items = [...leading.filter(Boolean), ...rendered]
+  if (!items.length) return null
+  return widget('Stack', { named: [{ key: 'clipBehavior', value: 'Clip.none' }], children: items })
 }
 
 function transformVisual(node, visual) {
@@ -376,8 +559,9 @@ function transformVisual(node, visual) {
 }
 
 function frameVisual(node, ctx, artboard) {
-  const stack = stackChildren(node.children, ctx, artboard)
-  const decoration = decorationExpression(node, ctx)
+  const overlay = svgFillOverlay(node, ctx, artboard)
+  const stack = stackChildren(node.children, ctx, artboard, overlay ? [overlay] : [])
+  const decoration = decorationExpression(node, ctx, artboard)
   if (!decoration) {
     const clipped = node.clip === false
       ? (stack || 'const SizedBox.expand()')
@@ -396,10 +580,40 @@ function groupVisual(node, ctx, artboard) {
   return stackChildren(node.children, ctx, artboard) || 'const SizedBox.shrink()'
 }
 
-function rectVisual(node, ctx) {
-  const decoration = decorationExpression(node, ctx)
+function rectVisual(node, ctx, artboard) {
+  const decoration = decorationExpression(node, ctx, artboard)
+  const overlay = svgFillOverlay(node, ctx, artboard)
+  if (overlay) {
+    const base = decoration
+      ? widget('Container', { named: [{ key: 'decoration', value: decoration }] })
+      : 'const SizedBox.expand()'
+    return widget('Stack', {
+      named: [{ key: 'fit', value: 'StackFit.expand' }],
+      children: [base, overlay],
+    })
+  }
   if (!decoration) return 'const SizedBox.expand()'
   return widget('Container', { named: [{ key: 'decoration', value: decoration }] })
+}
+
+function pathVisual(node, ctx, artboard) {
+  const image = fillImageProvider(node, ctx, artboard)
+  const args = [{ key: 'path', value: dartPathExpression(node) }]
+  const fill = flutterColor(node.fill)
+  if (fill && !(image && (image.raster || image.svg))) args.push({ key: 'fillColor', value: fill })
+  const stroke = flutterColor(node.stroke)
+  if (stroke && Number(node.strokeWidth) > 0) {
+    args.push({ key: 'strokeColor', value: stroke })
+    args.push({ key: 'strokeWidth', value: num(node.strokeWidth) })
+  }
+  const shadow = shadowExpression(node)
+  if (shadow) args.push({ key: 'shadow', value: shadow })
+  if (image && image.raster) {
+    args.push({ key: 'image', value: image.raster })
+    args.push({ key: 'fit', value: image.fit })
+  }
+  if (image && image.svg) args.push({ key: 'svgImage', value: image.svg })
+  return widget('DesignPath', { named: args })
 }
 
 function renderNode(node, ctx, artboard) {
@@ -409,8 +623,9 @@ function renderNode(node, ctx, artboard) {
   else if (node.type === 'group') visual = groupVisual(node, ctx, artboard)
   else if (node.type === 'text') visual = textVisual(node, ctx)
   else if (node.type === 'image') visual = imageVisual(node, ctx, artboard)
-  else if (node.type === 'ellipse') visual = rectVisual(node, ctx)
-  else if (node.type === 'rect') visual = rectVisual(node, ctx)
+  else if (node.type === 'ellipse') visual = rectVisual(node, ctx, artboard)
+  else if (node.type === 'rect') visual = rectVisual(node, ctx, artboard)
+  else if (node.type === 'path') visual = pathVisual(node, ctx, artboard)
   else visual = 'const SizedBox.shrink()'
   visual = transformVisual(node, visual)
   const positioned = widget('Positioned', {
@@ -509,6 +724,136 @@ class DesignStage extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Paints one designer shape using an already-projected Path. Fill images are
+/// clipped to the same path; shadows use the designer's BoxShadow values.
+class DesignPath extends StatelessWidget {
+  const DesignPath({
+    super.key,
+    required this.path,
+    this.fillColor,
+    this.strokeColor,
+    this.strokeWidth = 0,
+    this.shadow,
+    this.image,
+    this.fit = BoxFit.cover,
+    this.svgImage,
+  });
+
+  final Path path;
+  final Color? fillColor;
+  final Color? strokeColor;
+  final double strokeWidth;
+  final BoxShadow? shadow;
+  final ImageProvider? image;
+  final BoxFit fit;
+  final Widget? svgImage;
+
+  @override
+  Widget build(BuildContext context) {
+    final layers = <Widget>[];
+    if (shadow != null) {
+      layers.add(Positioned.fill(
+        child: CustomPaint(
+          painter: _DesignPathShadowPainter(path, shadow!),
+        ),
+      ));
+    }
+    if (image != null || svgImage != null) {
+      layers.add(Positioned.fill(
+        child: ClipPath(
+          clipper: _DesignPathClipper(path),
+          child: svgImage ??
+              Image(
+                image: image!,
+                fit: fit,
+                alignment: Alignment.center,
+              ),
+        ),
+      ));
+    } else if (fillColor != null) {
+      final paint = Paint()..color = fillColor!;
+      layers.add(Positioned.fill(
+        child: CustomPaint(painter: _DesignPathPaintPainter(path, paint)),
+      ));
+    }
+    if (strokeColor != null && strokeWidth > 0) {
+      final paint = Paint()
+        ..color = strokeColor!
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round;
+      layers.add(Positioned.fill(
+        child: CustomPaint(painter: _DesignPathPaintPainter(path, paint)),
+      ));
+    }
+    return Stack(children: layers);
+  }
+}
+
+class _DesignPathClipper extends CustomClipper<Path> {
+  const _DesignPathClipper(this.path);
+
+  final Path path;
+
+  @override
+  Path getClip(Size size) => path;
+
+  @override
+  bool shouldReclip(covariant _DesignPathClipper oldClipper) =>
+      oldClipper.path != path;
+}
+
+class _DesignPathPaintPainter extends CustomPainter {
+  const _DesignPathPaintPainter(this.path, this.drawingPaint);
+
+  final Path path;
+  final Paint drawingPaint;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(path, drawingPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _DesignPathPaintPainter oldDelegate) => true;
+}
+
+class _DesignPathShadowPainter extends CustomPainter {
+  const _DesignPathShadowPainter(this.path, this.shadow);
+
+  final Path path;
+  final BoxShadow shadow;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = shadow.color
+      ..isAntiAlias = true;
+    if (shadow.blurRadius > 0) {
+      final sigma = shadow.blurRadius * 0.57735 + 0.5;
+      paint.maskFilter = MaskFilter.blur(BlurStyle.normal, sigma);
+    }
+    canvas.save();
+    canvas.translate(shadow.offset.dx, shadow.offset.dy);
+    if (shadow.spreadRadius > 0) {
+      final spreadPaint = Paint()
+        ..color = shadow.color
+        ..isAntiAlias = true
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = shadow.spreadRadius * 2
+        ..strokeJoin = StrokeJoin.round;
+      if (paint.maskFilter != null) spreadPaint.maskFilter = paint.maskFilter;
+      canvas.drawPath(path, spreadPaint);
+    }
+    canvas.drawPath(path, paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _DesignPathShadowPainter oldDelegate) => true;
 }
 `
 

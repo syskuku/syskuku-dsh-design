@@ -480,8 +480,14 @@ export function apply(ctx, config = {}) {
             ? [
               `【设计评论】共 ${comments.length} 条，请逐条处理，能直接改稿就调用 designer 工具改。`,
               ...comments.map((comment, index) => {
-                const target = comment.nodeName ? `组件 ${comment.nodeName}（${comment.nodeId}）` : '未绑定组件（仅坐标）'
-                const parent = comment.parentName ? ` · 父级组件 ${comment.parentName}（${comment.parentId}）` : ''
+                const targets = Array.isArray(comment.targets)
+                  ? comment.targets.filter((target) => target && typeof target === 'object' && (target.nodeId || target.nodeName))
+                  : []
+                const multi = targets.length > 1
+                const target = multi
+                  ? `组件 ${targets.map((item) => `${item.nodeName || '未命名'}（${item.nodeId || '无ID'}）`).join('、')}（共 ${targets.length} 个元素，同一问题）`
+                  : comment.nodeName ? `组件 ${comment.nodeName}（${comment.nodeId}）` : '未绑定组件（仅坐标）'
+                const parent = multi ? '' : comment.parentName ? ` · 父级组件 ${comment.parentName}（${comment.parentId}）` : ''
                 return `${index + 1}. 位置 (${Math.round(Number(comment.x) || 0)}, ${Math.round(Number(comment.y) || 0)}) · ${target}${parent}\n   ${String(comment.text).slice(0, 2000)}`
               }),
             ].join('\n')

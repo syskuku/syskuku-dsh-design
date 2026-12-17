@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Syskuku Designer for DSH",
-    "description": "在右侧栏直接画界面、拖拽修改图层，并随时让 AI 一起改稿；支持导出 HTML、PDF、Flutter 代码等。",
+    "description": "DSH 侧栏 App UI 设计器 复刻Claude Design、Figma，无损转html、flutter(Dart)代码：多页面、组合、系统字体、设计需求/design.md、HTML/ZIP 导出与 Agent 同步",
     "detail": "docs/DETAIL.md"
   }
 }

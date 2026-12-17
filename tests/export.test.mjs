@@ -31,8 +31,13 @@ const transparentStart = source.indexOf('    /** A fill that should export/rende
 const transparentEnd = source.indexOf('    function escapeXml(value) {')
 assert.ok(transparentStart > 0 && transparentEnd > transparentStart, 'transparent helper is present')
 const isTransparentFill = new Function(`${source.slice(transparentStart, transparentEnd)}\nreturn isTransparentFill`)()
-const factory = new Function('docBBox', 'Blob', 'TextEncoder', 'familyOfFontStack', 'SYSTEM_FONTS', 'isTransparentFill', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore, pdfFromJpegPages }`)
-const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore, pdfFromJpegPages } = factory(docBBox, Blob, TextEncoder, familyOfFontStack, SYSTEM_FONTS, isTransparentFill)
+const helpersStart = source.indexOf('    function colorParts(value) {')
+const helpersEnd = source.indexOf('    function readStoredTool() {')
+assert.ok(helpersStart > 0 && helpersEnd > helpersStart, 'render helpers are present')
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
+const helpers = new Function('clamp', `${source.slice(helpersStart, helpersEnd)}\nreturn { colorParts, shadowCssFor, shadowDropFor, fillImageStyle, pathDForPoints, pathDForNode }`)(clamp)
+const factory = new Function('docBBox', 'Blob', 'TextEncoder', 'familyOfFontStack', 'SYSTEM_FONTS', 'isTransparentFill', 'shadowCssFor', 'shadowDropFor', 'fillImageStyle', 'pathDForNode', `${slice}\nreturn { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore, pdfFromJpegPages }`)
+const { docToHtml, zipStore, encodeDesignFile, decodeDesignFile, summaryMarkdown, buildSyskukuDesignArchive, unpackSyskukuDesignArchive, unzipStore, pdfFromJpegPages } = factory(docBBox, Blob, TextEncoder, familyOfFontStack, SYSTEM_FONTS, isTransparentFill, helpers.shadowCssFor, helpers.shadowDropFor, helpers.fillImageStyle, helpers.pathDForNode)
 
 const doc = {
   schema: 1,
@@ -77,8 +82,8 @@ const svgStart = source.indexOf('    function escapeXml(value) {')
 const svgEnd = source.indexOf('    function escapeHtml(value) {')
 assert.ok(svgStart > 0 && svgEnd > svgStart)
 const svgSlice = source.slice(svgStart, svgEnd)
-const svgFactory = new Function('docBBox', 'isTransparentFill', `${svgSlice}\nreturn { docToSvg }`)
-const { docToSvg } = svgFactory(docBBox, isTransparentFill)
+const svgFactory = new Function('docBBox', 'isTransparentFill', 'colorParts', 'pathDForNode', `${svgSlice}\nreturn { docToSvg }`)
+const { docToSvg } = svgFactory(docBBox, isTransparentFill, helpers.colorParts, helpers.pathDForNode)
 
 test('svg export is transparent behind the design (no opaque canvas background)', () => {
   const svg = docToSvg(doc)
@@ -154,9 +159,27 @@ test('design file round-trips and rejects unrelated JSON', () => {
   const parsed = JSON.parse(text)
   assert.equal(parsed.format, 'dsh-design')
   assert.equal(parsed.doc.title, '测试 <设计>')
+  assert.equal(parsed.appVersion, '0.2.3')
+  assert.equal(parsed.documentSchema, 1)
+  assert.equal(parsed.minReaderVersion, '0.2.3')
   const decoded = decodeDesignFile(text)
   assert.equal(decoded.nodes[0].children[1].fontFamily, '"Noto Sans SC", sans-serif')
   assert.throws(() => decodeDesignFile('{"hello":true}'))
+  const future = JSON.parse(text)
+  future.doc.schema = 4
+  future.documentSchema = 4
+  assert.throws(
+    () => decodeDesignFile(JSON.stringify(future)),
+    (error) => Boolean(error) && error.code === 'update-required',
+  )
+  const futureReader = JSON.parse(text)
+  futureReader.doc.minReaderVersion = '99.0.0'
+  futureReader.minReaderVersion = '99.0.0'
+  assert.throws(
+    () => decodeDesignFile(JSON.stringify(futureReader)),
+    (error) => Boolean(error) && error.code === 'update-required',
+  )
+  assert.doesNotThrow(() => decodeDesignFile(JSON.stringify({ format: 'dsh-design', doc: { nodes: [] } })))
 })
 
 const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -179,6 +202,9 @@ test('.syskukudesign is a store-only zip with split assets and restores them on 
   const manifest = JSON.parse(new TextDecoder().decode(entries.get('syskukudesign.json')))
   assert.equal(manifest.format, 'syskukudesign')
   assert.equal(manifest.compression, 'store')
+  assert.equal(manifest.appVersion, '0.2.3')
+  assert.equal(manifest.minReaderVersion, '0.2.3')
+  assert.equal(typeof manifest.documentSchema, 'number')
   assert.equal(manifest.includesFonts, false)
   assert.equal(manifest.assets.length, 1)
   const storedDoc = JSON.parse(new TextDecoder().decode(entries.get('design.json')))
@@ -187,6 +213,19 @@ test('.syskukudesign is a store-only zip with split assets and restores them on 
   assert.equal(restored.nodes[0].children.find((n) => n.id === 'img1').src, pixel)
   assert.equal(restored.title, '打包测试')
   assert.equal(embeddedFonts.length, 0)
+})
+
+test('.syskukudesign rejects an archive that needs a newer plugin', async () => {
+  const newer = JSON.parse(JSON.stringify(doc))
+  newer.schema = 4
+  newer.appVersion = '9.0.0'
+  newer.minReaderVersion = '9.0.0'
+  const blob = await buildSyskukuDesignArchive(newer, { includeFonts: false })
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  await assert.rejects(
+    () => unpackSyskukuDesignArchive(bytes),
+    (error) => Boolean(error) && error.code === 'update-required',
+  )
 })
 
 test('.syskukudesign can embed current fonts when requested', async () => {

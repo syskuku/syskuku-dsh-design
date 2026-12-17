@@ -181,3 +181,73 @@ test('Flutter export handles a page without frames as one canvas artboard', () =
 test('Flutter export refuses an empty page', () => {
   assert.throws(() => generateFlutterProject({ title: 'empty', nodes: [] }), /no visible layers/)
 })
+
+test('Flutter export supports dynamic shadows, shape image fills and vector paths', () => {
+  const doc = {
+    title: 'New features', canvas: { background: '#eef0f3' }, nodes: [{
+      id: 'f1', type: 'frame', name: 'Features', x: 0, y: 0, w: 420, h: 700,
+      fill: '#ffffff', radius: 18, clip: true, visible: true, opacity: 1, rotation: 0,
+      shadow: true, shadowX: 2, shadowY: 10, shadowBlur: 24, shadowSpread: 4,
+      shadowColor: '#2563eb', shadowOpacity: 0.25,
+      children: [
+        {
+          id: 'p1', type: 'path', name: 'Diamond', x: 20, y: 30, w: 160, h: 160,
+          fill: '#ff8a3d', stroke: '#7c2d12', strokeWidth: 2, closed: true, visible: true,
+          opacity: 1, rotation: 0, shadow: true, shadowX: 4, shadowY: 6, shadowBlur: 12,
+          shadowSpread: 0, shadowColor: '#000000', shadowOpacity: 0.2,
+          points: [
+            { x: 0.5, y: 0, radius: 12 }, { x: 1, y: 0.5, radius: 12 },
+            { x: 0.5, y: 1, radius: 12 }, { x: 0, y: 0.5, radius: 12 },
+          ],
+        },
+        {
+          id: 'p2', type: 'path', name: 'Curve', x: 220, y: 30, w: 150, h: 100,
+          fill: 'transparent', stroke: '#111827', strokeWidth: 3, closed: false,
+          visible: true, opacity: 1, rotation: 0,
+          points: [{ x: 0, y: 1, outX: 0.2, outY: -0.5 }, { x: 1, y: 0, inX: -0.2, inY: 0.5 }],
+        },
+        {
+          id: 'r1', type: 'rect', name: 'Photo frame', x: 20, y: 230, w: 180, h: 100,
+          fill: '#f1f5f9', radius: 20, fillImage: { src: pngSrc, fit: 'contain' },
+          visible: true, opacity: 1, rotation: 0,
+          shadow: true, shadowX: 1, shadowY: 5, shadowBlur: 16, shadowSpread: -2,
+          shadowColor: '#000000', shadowOpacity: 0.18,
+        },
+        {
+          id: 'e1', type: 'ellipse', name: 'SVG stamp', x: 220, y: 230, w: 150, h: 100,
+          fill: '#fff7ed', fillImage: { src: svgSrc, fit: 'cover' }, shadow: true,
+          visible: true, opacity: 1, rotation: 0,
+        },
+        {
+          id: 'p3', type: 'path', name: 'Image path', x: 60, y: 420, w: 240, h: 180,
+          fill: '#eeeeee', stroke: 'transparent', strokeWidth: 0, closed: true,
+          fillImage: { src: svgSrc, fit: 'fill' }, visible: true, opacity: 1, rotation: 0,
+          points: [{ x: 0, y: 0 }, { x: 1, y: 0.15 }, { x: 0.7, y: 1 }, { x: 0, y: 0.8 }],
+        },
+      ],
+    }],
+  }
+  const project = generateFlutterProject(doc)
+  const screen = project.files.find((f) => f.path.endsWith('artboard_01.dart')).content
+  assert.equal(project.usesSvg, true)
+  assert.equal(project.assets.length, 2)
+  // Dynamic shadow values replace the legacy fixed elevation for new documents.
+  assert.match(screen, /boxShadow: \[BoxShadow\(color: Color\(0x402563EB\), offset: Offset\(2, 10\), blurRadius: 24, spreadRadius: 4\)\]/)
+  assert.match(screen, /BoxShadow\(color: Color\(0x2E000000\), offset: Offset\(1, 5\), blurRadius: 16, spreadRadius: -2\)/)
+  // Raster fill images are DecorationImage providers, deduped with the asset list.
+  assert.match(screen, /image: DecorationImage\(image: AssetImage\('assets\/images\/image_01\.png'\), fit: BoxFit\.contain, alignment: Alignment\.center\)/)
+  // Closed rounded polygon has quadratic corner trimming and a close().
+  assert.match(screen, /DesignPath\(/)
+  assert.match(screen, /path: Path\(\)\.\.moveTo\(71\.515, 8\.485\)\.\.quadraticBezierTo\(80, 0, 88\.485, 8\.485\)/)
+  assert.match(screen, /\.\.close\(\),/)
+  assert.match(screen, /fillColor: Color\(0xFFFF8A3D\)/)
+  assert.match(screen, /shadow: BoxShadow\(color: Color\(0x33000000\), offset: Offset\(4, 6\), blurRadius: 12\)/)
+  // Open path uses an in/out curve handle with cubicTo and no fill/close.
+  assert.match(screen, /path: Path\(\)\.\.moveTo\(0, 100\)\.\.cubicTo\(30, 50, 120, 50, 150, 0\),\n\s+strokeColor: Color\(0xFF111827\)/)
+  // SVG fills become clipped overlays, including inside DesignPath.
+  assert.match(screen, /SvgPicture\.asset\(\n\s+'assets\/images\/image_02\.svg'/)
+  assert.match(screen, /svgImage: SvgPicture\.asset/)
+  const stage = project.files.find((f) => f.path === 'lib/widgets/design_stage.dart').content
+  assert.match(stage, /class DesignPath extends StatelessWidget/)
+  assert.match(stage, /class _DesignPathShadowPainter extends CustomPainter/)
+})

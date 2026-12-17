@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Syskuku Designer for DSH",
-    "description": "Sketch and edit interfaces in the right sidebar, co-edit with the agent, and export HTML, PDF or Flutter code.",
+    "description": "DSH sidebar App UI designer recreating Claude Design and Figma: lossless conversion to HTML and Flutter (Dart) code; multi-page, groups, system fonts, design requirements/design.md, HTML/ZIP export, and Agent sync.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -257,3 +257,119 @@ test('selecting layers sets the drill scope and Escape walks back up', () => {
   assert.deepEqual(store.state.selection, [])
   assert.equal(store.state.scopeId, null)
 })
+
+test('the multi-selection comment button makes one shared question for all selected layers', async () => {
+  const store = makeStore()
+  store.patch({ selection: ['a', 'b'], scopeId: 'f1', tool: 'select' })
+  store.toggleCommentPick()
+  const draft = store.state.commentDraft
+  assert.ok(draft)
+  assert.equal(store.state.tool, 'select')
+  assert.deepEqual(draft.targets.map((target) => target.nodeId), ['a', 'b'])
+  assert.deepEqual(draft.targets.map((target) => target.parentName), ['F', 'F'])
+  assert.equal(draft.x, 70)
+  assert.equal(draft.y, 50)
+  store.patch({ commentText: '这两块一起改成更亮的颜色' })
+  store.saveComment()
+  const saved = store.pageComments()[0]
+  assert.equal(saved.targets.length, 2)
+  assert.equal(saved.nodeId, 'a')
+  assert.equal(saved.nodeName, 'a、b')
+  assert.equal(saved.text, '这两块一起改成更亮的颜色')
+
+  const previousFetch = globalThis.fetch
+  let sent = null
+  globalThis.fetch = async (url, init) => {
+    sent = { url, body: JSON.parse(init.body) }
+    return { ok: true, text: async () => '{"ok":true}' }
+  }
+  try {
+    await store.sendComments()
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+  assert.equal(sent.body.comments[0].targets.length, 2)
+  assert.deepEqual(sent.body.comments[0].targets.map((target) => target.nodeId), ['a', 'b'])
+})
+
+test('polygon clicks inside a frame create an editable rounded path', () => {
+  const store = makeStore()
+  store.patch({ tool: 'polygon' })
+  store.addPathPoint('polygon', { x: 30, y: 30 })
+  store.addPathPoint('polygon', { x: 130, y: 30 })
+  store.addPathPoint('polygon', { x: 110, y: 80 })
+  assert.equal(store.state.pathDraft.points.length, 3)
+  assert.equal(store.state.pathDraft.parentId, 'f1')
+  store.finishPath(true)
+  assert.equal(store.state.pathDraft, null)
+  assert.equal(store.state.tool, 'select')
+  const path = findById(store.state.doc.nodes, store.state.selection[0])
+  assert.ok(path)
+  assert.equal(path.type, 'path')
+  assert.equal(path.parentId, undefined)
+  assert.equal(path.w, 100)
+  assert.equal(path.h, 50)
+  assert.equal(path.closed, true)
+  assert.deepEqual(path.points.map((point) => [point.x, point.y]), [[0, 0], [1, 0], [0.8, 1]])
+  assert.ok(store.state.doc.nodes[0].children.some((node) => node.id === path.id))
+})
+
+test('pen drag stores curve handles and a short polygon draft is cancelled', () => {
+  const store = makeStore()
+  const handlers = {}
+  const previousWindow = globalThis.window
+  globalThis.window = {
+    ...previousWindow,
+    addEventListener: (type, handler) => { handlers[type] = handler },
+    removeEventListener: (type) => { delete handlers[type] },
+  }
+  try {
+    store.setTool('pen')
+    store.beginPathPoint({ clientX: 10, clientY: 20 }, 'pen', { x: 20, y: 20 })
+    store.handlePointerMove({ clientX: 50, clientY: 50 })
+    store.handlePointerUp()
+    store.addPathPoint('pen', { x: 120, y: 90 })
+    store.finishPath(false)
+    const path = findById(store.state.doc.nodes, store.state.selection[0])
+    assert.equal(path.type, 'path')
+    assert.equal(path.closed, false)
+    assert.equal(path.fill, 'transparent')
+    assert.equal(path.stroke, '#1f2328')
+    assert.equal(path.w, 140)
+    assert.equal(path.h, 100)
+    assert.ok(Math.abs(path.points[0].outX - 40 / 140) < 1e-9)
+    assert.ok(Math.abs(path.points[0].outY - 30 / 100) < 1e-9)
+    assert.equal(path.points[0].inX, -path.points[0].outX)
+  } finally {
+    globalThis.window = previousWindow
+  }
+  store.patch({ tool: 'polygon' })
+  store.addPathPoint('polygon', { x: 10, y: 10 })
+  store.addPathPoint('polygon', { x: 50, y: 10 })
+  const before = store.state.doc.nodes[0].children.length
+  store.finishPath(true)
+  assert.equal(store.state.pathDraft, null)
+  assert.equal(store.state.doc.nodes[0].children.length, before)
+})
+
+test('loading a document from a newer plugin enters the update-required state', async () => {
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 400,
+    text: async () => JSON.stringify({
+      ok: false,
+      code: 'update-required',
+      message: 'this design file needs a newer Syskuku Designer for DSH',
+    }),
+  })
+  try {
+    const store = new EditorStore('s1')
+    await store.load()
+    assert.equal(store.state.status, 'error')
+    assert.equal(store.state.updateRequired, true)
+    assert.match(store.state.error, /newer/i)
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+})

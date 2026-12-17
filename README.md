@@ -4,7 +4,9 @@
 
 # Syskuku Designer for DSH
 
-在 DeepSeek Harness 的右侧栏里，打开一块像 Figma 一样的设计画布；更特别的是，它和上方的 AI 是同一个工作台里的搭档。
+DSH 侧栏 App UI 设计器：复刻 Claude Design、Figma，无损转 HTML、Flutter（Dart）代码——多页面、组合、系统字体、设计需求/design.md、HTML/ZIP 导出与 Agent 同步。
+
+DSH sidebar App UI designer recreating Claude Design and Figma: lossless conversion to HTML and Flutter (Dart) code, with multi-page support, groups, system fonts, design requirements/design.md, HTML/ZIP export, and Agent sync.
 
 ## 界面一览
 
@@ -98,7 +100,7 @@ pnpm add github:syskuku/syskuku-dsh-design
 - **快速出稿模式**：**默认开启**。向 AI 提问和生成 `design.md` 时都会自动加上“尽快出稿、减少反复思考”的约束；不想用时可以在设置里关闭。
 - **逐级选择**：鼠标移到画面上会先框出最外层的画板/组合；点一下选中并显示变形工具（缩放控制点和上方小工具条）。选中画板或组合后，鼠标在里面移动会框出下一层子块；点一下进入这一层，再继续深入；按 **Esc** 逐级退回。
 - **图层与属性**：顶部工具栏的「图层」「属性」图标点一下展开对应面板，再点一下收起。图层面板里的子图层用竖线缩进显示，并显示子图层数量；画布上选中深层对象时，会自动展开并滚动到对应行。
-- **页面与缩放**：页面标签和撤销/重做在同一行，点 **＋** 新建页面；页面多到放不下会自动收成当前页的下拉框（可切换、改名、删除、新建）。点百分比可以选 50%–200% 或「适应」；旁边的方框按钮是全屏。
+- **页面与缩放**：页面标签和撤销/重做在同一行，点 **＋** 新建页面；页面多到放不下会自动收成当前页的下拉框（可切换、改名、删除、新建）。点百分比可以选 50%–800% 或「适应」；旁边的方框按钮是全屏。放大到 700% 及以上时，画布会显示像素细线。
 - **导出**：顶部下载图标可以导出整份设计（HTML、ZIP、JSON、SVG、PNG、PDF、Flutter 代码 ZIP 和可重新导入的设计文件）；每个画板右上角也有一个下载图标，可以只导出那一个画板（HTML / ZIP / PNG / PDF / SVG / JSON / Flutter）。
 - **Flutter 代码**：点「Flutter 代码 (ZIP)」会下载一个可直接用于 Flutter 项目的包：`lib/main.dart` 入口、`lib/artboards/artboard_01.dart` 等每个画板一个 Widget 类、`lib/widgets/design_stage.dart` 适配组件、`test/smoke_test.dart` 冒烟测试、`assets/images/`、`pubspec.yaml`。SVG 图片会自动使用 `flutter_svg`。
 
@@ -112,7 +114,11 @@ pnpm add github:syskuku/syskuku-dsh-design
 - 字体：字体下拉自动读取本机已安装字体，也可自定义；字重按字体提供的固定值或 100–900（50 一档）滑杆调节；圆角 0–200 滑杆实时预览。滑杆右边的数字可以直接点进去输入具体数字。
 - **默认字体**：设置里可设默认字体；新建文本自动使用它，修改默认字体会同步更新所有正在使用默认字体的文本。
 - 评论自动记录**组件 + 父级组件**，不只是坐标；普通要求和评论统一进入队列，一次统一发给 AI。
+- Ctrl / Shift 多选图层后，点选中浮条上的评论按钮，可以把这些图层作为同一个问题交给 AI。
+- 矩形、椭圆、画框和路径支持图片填充，可选择居中、填充或伸缩；阴影可调偏移、模糊、扩展、颜色与透明度；描边粗细用滑杆和数字输入。
+- 钢笔工具单击落点、拖动拉出曲线手柄；多边形工具逐点单击连线，点回起点、双击或按 Enter 闭合，按 Esc 取消，拖动顶点旁拉杆可以调整圆角。
 - **透明填充**：属性 → 填充点「透明」，画布预览以及导出的 HTML / SVG / PNG 都会正确显示透明。
+- 设计文件带格式版本信息：旧版本文件可继续打开；遇到格式版本高于当前插件的文件，会提示先更新插件。
 - 快速出稿模式、本机字体读取、页面标签自动折叠、选中浮条评论按钮等细节。
 - 启动时和之后每 30 分钟检查 GitHub 最新版本；有新版本会弹窗给出一键复制的更新命令，提醒安装完手动重启 DeepSeek Harness。
 

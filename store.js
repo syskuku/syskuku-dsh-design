@@ -6,12 +6,18 @@
  * plain Node.
  */
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-export const SCHEMA_VERSION = 2
-export const NODE_TYPES = new Set(['frame', 'group', 'rect', 'ellipse', 'text', 'image'])
+const require = createRequire(import.meta.url)
+/** Version of the installed plugin, used as the document's writer version. */
+export const APP_VERSION = require('./package.json').version
+/** Oldest plugin release that can safely read documents written by this release. */
+export const MIN_READER_VERSION = '0.2.3'
+export const SCHEMA_VERSION = 3
+export const NODE_TYPES = new Set(['frame', 'group', 'rect', 'ellipse', 'text', 'image', 'path'])
 export const MAX_NODES = 5000
 
 const DEFAULT_CANVAS = '#eef0f3'
@@ -24,6 +30,25 @@ export class DesignerError extends Error {
     this.code = code
     this.details = details
   }
+}
+
+/** Compare two dotted versions, treating a prerelease as older than its release. */
+export function compareVersions(left, right) {
+  const parse = (value) => {
+    const clean = String(value || '').trim().replace(/^v/i, '')
+    const [core, pre] = clean.split('-', 2)
+    return { parts: core.split('.').map((part) => Number.parseInt(part, 10) || 0), pre: pre || '' }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  for (let index = 0; index < Math.max(a.parts.length, b.parts.length); index += 1) {
+    const difference = (a.parts[index] || 0) - (b.parts[index] || 0)
+    if (difference !== 0) return difference > 0 ? 1 : -1
+  }
+  if (a.pre && !b.pre) return -1
+  if (!a.pre && b.pre) return 1
+  if (a.pre === b.pre) return 0
+  return a.pre > b.pre ? 1 : -1
 }
 
 /** A write was based on a stale document. */
@@ -112,6 +137,71 @@ function color(value, fallback) {
   return fallback
 }
 
+const FIT_MODES = new Set(['cover', 'contain', 'fill'])
+
+function normalizeFillImage(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const src = typeof raw.src === 'string' ? raw.src.trim() : ''
+  if (!src || src.length > 8_000_000) return null
+  return { src, fit: FIT_MODES.has(raw.fit) ? raw.fit : 'cover' }
+}
+
+function normalizeShadow(node, raw, type) {
+  node.shadow = raw.shadow === true
+  node.shadowX = num(raw.shadowX, 0, -2000, 2000)
+  node.shadowY = num(raw.shadowY, type === 'frame' ? 12 : 8, -2000, 2000)
+  node.shadowBlur = num(raw.shadowBlur, type === 'frame' ? 30 : 22, 0, 1000)
+  node.shadowSpread = num(raw.shadowSpread, 0, -100, 500)
+  node.shadowColor = color(raw.shadowColor, '#0f172a')
+  node.shadowOpacity = num(raw.shadowOpacity, 0.12, 0, 1)
+}
+
+function normalizePathPoints(raw) {
+  const source = Array.isArray(raw) ? raw.slice(0, 240) : []
+  const points = []
+  for (const item of source) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const point = { x: num(item.x, 0, 0, 1), y: num(item.y, 0, 0, 1), radius: num(item.radius, 0, 0, 400) }
+    if (Number.isFinite(Number(item.inX)) && Number.isFinite(Number(item.inY))) {
+      point.inX = num(item.inX, 0, -4, 5)
+      point.inY = num(item.inY, 0, -4, 5)
+    }
+    if (Number.isFinite(Number(item.outX)) && Number.isFinite(Number(item.outY))) {
+      point.outX = num(item.outX, 0, -4, 5)
+      point.outY = num(item.outY, 0, -4, 5)
+    }
+    points.push(point)
+  }
+  if (points.length < 2) return [{ x: 0, y: 0, radius: 0 }, { x: 1, y: 1, radius: 0 }]
+  return points
+}
+
+function normalizeCommentTargets(comment) {
+  const source = Array.isArray(comment.targets) ? comment.targets.slice(0, 50) : []
+  const targets = []
+  for (const item of source) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const nodeId = typeof item.nodeId === 'string' ? item.nodeId.slice(0, 80) : ''
+    const nodeName = text(item.nodeName, '', 120)
+    if (!nodeId && !nodeName) continue
+    targets.push({
+      nodeId,
+      nodeName,
+      parentId: typeof item.parentId === 'string' ? item.parentId.slice(0, 80) : '',
+      parentName: text(item.parentName, '', 120),
+    })
+  }
+  if (targets.length === 0 && (comment.nodeId || comment.nodeName)) {
+    targets.push({
+      nodeId: typeof comment.nodeId === 'string' ? comment.nodeId.slice(0, 80) : '',
+      nodeName: text(comment.nodeName, '', 120),
+      parentId: typeof comment.parentId === 'string' ? comment.parentId.slice(0, 80) : '',
+      parentName: text(comment.parentName, '', 120),
+    })
+  }
+  return targets
+}
+
 const COMMON_FIELDS = ['id', 'type', 'name', 'x', 'y', 'w', 'h', 'rotation', 'opacity', 'visible', 'locked']
 
 function normalizeNode(raw, index, seen) {
@@ -142,7 +232,8 @@ function normalizeNode(raw, index, seen) {
     node.fill = color(raw.fill, '#ffffff')
     node.radius = num(raw.radius, 12, 0, 400)
     node.clip = raw.clip !== false
-    node.shadow = raw.shadow === true
+    normalizeShadow(node, raw, 'frame')
+    node.fillImage = normalizeFillImage(raw.fillImage)
     node.autoHeight = raw.autoHeight === true
     node.minHeight = num(raw.minHeight, 0, 0, 20000)
     const children = Array.isArray(raw.children) ? raw.children : []
@@ -159,11 +250,22 @@ function normalizeNode(raw, index, seen) {
     node.radius = num(raw.radius, 8, 0, 400)
     node.stroke = color(raw.stroke, '')
     node.strokeWidth = num(raw.strokeWidth, 1, 0, 40)
-    node.shadow = raw.shadow === true
+    normalizeShadow(node, raw, 'rect')
+    node.fillImage = normalizeFillImage(raw.fillImage)
   } else if (type === 'ellipse') {
     node.fill = color(raw.fill, '#d7dce5')
     node.stroke = color(raw.stroke, '')
     node.strokeWidth = num(raw.strokeWidth, 1, 0, 40)
+    normalizeShadow(node, raw, 'ellipse')
+    node.fillImage = normalizeFillImage(raw.fillImage)
+  } else if (type === 'path') {
+    node.fill = color(raw.fill, '#d7dce5')
+    node.stroke = color(raw.stroke, '')
+    node.strokeWidth = num(raw.strokeWidth, 1, 0, 40)
+    normalizeShadow(node, raw, 'path')
+    node.fillImage = normalizeFillImage(raw.fillImage)
+    node.points = normalizePathPoints(raw.points)
+    node.closed = raw.closed !== false && node.points.length >= 3
   } else if (type === 'text') {
     node.text = text(raw.text, '文本', 20000)
     node.fontFamily = text(raw.fontFamily, '', 200)
@@ -182,13 +284,32 @@ function normalizeNode(raw, index, seen) {
 }
 
 function defaultName(type) {
-  return { frame: '画板', group: '组合', rect: '矩形', ellipse: '椭圆', text: '文本', image: '图片' }[type] ?? '图层'
+  return { frame: '画板', group: '组合', rect: '矩形', ellipse: '椭圆', text: '文本', image: '图片', path: '路径' }[type] ?? '图层'
 }
 
 /** Validate and fill a document. Throws DesignerError on an unusable shape. */
 export function normalizeDoc(raw) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new DesignerError('invalid-doc', 'document is not an object')
+  }
+  const fileSchema = raw.schema == null ? 1 : Number(raw.schema)
+  if (!Number.isInteger(fileSchema) || fileSchema < 1) {
+    throw new DesignerError('invalid-doc', 'document schema is invalid')
+  }
+  if (fileSchema > SCHEMA_VERSION) {
+    throw new DesignerError(
+      'update-required',
+      `this design file needs a newer Syskuku Designer for DSH (file schema ${fileSchema}, this version reads schema ${SCHEMA_VERSION}); update the plugin first`,
+      { fileSchema, currentSchema: SCHEMA_VERSION },
+    )
+  }
+  const requiredReader = typeof raw.minReaderVersion === 'string' ? raw.minReaderVersion.trim() : ''
+  if (requiredReader && compareVersions(APP_VERSION, requiredReader) < 0) {
+    throw new DesignerError(
+      'update-required',
+      `this design file needs Syskuku Designer for DSH ${requiredReader} or newer (this version is ${APP_VERSION}); update the plugin first`,
+      { minReaderVersion: requiredReader, appVersion: APP_VERSION },
+    )
   }
   const seen = new Set()
   const normalizeList = (list) => {
@@ -225,6 +346,8 @@ export function normalizeDoc(raw) {
   }
   const normalized = {
     schema: SCHEMA_VERSION,
+    appVersion: APP_VERSION,
+    minReaderVersion: MIN_READER_VERSION,
     version: Math.max(1, Math.floor(num(raw.version, 1, 1, 1_000_000_000))),
     title: text(raw.title, '未命名设计', 200),
     brief: {
@@ -235,19 +358,24 @@ export function normalizeDoc(raw) {
       ? raw.comments
         .filter((comment) => comment !== null && typeof comment === 'object' && !Array.isArray(comment))
         .slice(0, 500)
-        .map((comment, index) => ({
-          id: typeof comment.id === 'string' && comment.id ? comment.id.slice(0, 80) : newId('comment'),
-          nodeId: typeof comment.nodeId === 'string' ? comment.nodeId.slice(0, 80) : '',
-          nodeName: text(comment.nodeName, '', 120),
-          parentId: typeof comment.parentId === 'string' ? comment.parentId.slice(0, 80) : '',
-          parentName: text(comment.parentName, '', 120),
-          text: text(comment.text, '', 4000),
-          x: num(comment.x, 0),
-          y: num(comment.y, 0),
-          pageId: typeof comment.pageId === 'string' ? comment.pageId.slice(0, 80) : '',
-          createdAt: typeof comment.createdAt === 'number' ? comment.createdAt : Date.now(),
-          order: num(comment.order, index, 0, 100000),
-        }))
+        .map((comment, index) => {
+          const targets = normalizeCommentTargets(comment)
+          const first = targets[0] || {}
+          return {
+            id: typeof comment.id === 'string' && comment.id ? comment.id.slice(0, 80) : newId('comment'),
+            nodeId: typeof comment.nodeId === 'string' && comment.nodeId ? comment.nodeId.slice(0, 80) : (first.nodeId || ''),
+            nodeName: text(comment.nodeName, first.nodeName || targets.map((target) => target.nodeName).filter(Boolean).join('、'), 120),
+            parentId: typeof comment.parentId === 'string' && comment.parentId ? comment.parentId.slice(0, 80) : (first.parentId || ''),
+            parentName: text(comment.parentName, first.parentName || '', 120),
+            targets,
+            text: text(comment.text, '', 4000),
+            x: num(comment.x, 0),
+            y: num(comment.y, 0),
+            pageId: typeof comment.pageId === 'string' ? comment.pageId.slice(0, 80) : '',
+            createdAt: typeof comment.createdAt === 'number' ? comment.createdAt : Date.now(),
+            order: num(comment.order, index, 0, 100000),
+          }
+        })
       : [],
     canvas: {
       background: color(raw.canvas && raw.canvas.background, DEFAULT_CANVAS),
@@ -301,7 +429,7 @@ export function absoluteOf(nodes, id) {
 
 /** Count nodes by type. */
 export function countNodes(doc) {
-  const counts = { frame: 0, group: 0, rect: 0, ellipse: 0, text: 0, image: 0, total: 0 }
+  const counts = { frame: 0, group: 0, rect: 0, ellipse: 0, text: 0, image: 0, path: 0, total: 0 }
   walkNodes(doc.nodes, (node) => {
     counts[node.type] += 1
     counts.total += 1
@@ -358,7 +486,7 @@ export function updateNode(doc, id, patch) {
     throw new DesignerError('invalid-patch', 'patch must be an object')
   }
   const node = found.node
-  const allowed = [...COMMON_FIELDS, 'fill', 'radius', 'stroke', 'strokeWidth', 'shadow', 'clip', 'autoHeight', 'minHeight', 'text', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color', 'align', 'valign', 'src', 'fit']
+  const allowed = [...COMMON_FIELDS, 'fill', 'fillImage', 'radius', 'stroke', 'strokeWidth', 'shadow', 'shadowX', 'shadowY', 'shadowBlur', 'shadowSpread', 'shadowColor', 'shadowOpacity', 'clip', 'autoHeight', 'minHeight', 'points', 'closed', 'text', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color', 'align', 'valign', 'src', 'fit']
   for (const key of allowed) {
     if (!(key in patch)) continue
     if (key === 'id' || key === 'type') continue
@@ -456,6 +584,8 @@ export class DocStore {
       if (error && error.code === 'ENOENT') {
         doc = createEmptyDoc()
         await this.write(cwd, doc)
+      } else if (error instanceof DesignerError && error.code === 'update-required') {
+        throw error
       } else {
         throw new DesignerError('read-failed', `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`)
       }

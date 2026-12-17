@@ -5,6 +5,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { apply, compareVersions, GITHUB_REPOSITORY, INSTALL_COMMAND } from '../index.js'
+import { DocStore, SCHEMA_VERSION } from '../store.js'
 
 function makeContext(cwd) {
   const captured = { routes: [], tools: [] }
@@ -241,6 +242,23 @@ test('version comparison handles releases and prereleases', () => {
   assert.equal(compareVersions('v0.1.6', '0.1.5'), 1)
   assert.equal(compareVersions('0.1.5', '0.1.5-rc.1'), 1)
   assert.equal(compareVersions('0.1.5-rc.1', '0.1.5'), -1)
+})
+
+test('host surfaces update-required instead of wrapping a newer design as read-failed', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-host-newer-'))
+  try {
+    const cwd = path.join(root, 'workspace')
+    const writer = new DocStore({ root })
+    await writer.write(cwd, { schema: SCHEMA_VERSION + 1, version: 4, title: '未来设计', nodes: [] })
+    const { ctx, captured } = makeContext(cwd)
+    apply(ctx, { dataDir: root })
+    const state = await call(captured.routes[0], 'GET', '/dsh-designer/doc?sessionId=s1')
+    assert.equal(state.body.ok, false)
+    assert.equal(state.body.code, 'update-required')
+    assert.match(state.body.message, /newer/i)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('update metadata points at the renamed repository and one install command', async () => {
