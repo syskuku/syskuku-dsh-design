@@ -22,6 +22,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { generateFlutterProject } from './flutter-export.js'
+import { createPreviewHub } from './preview-server.js'
 
 export const name = 'dsh-design-studio'
 export const inject = ['webServer', 'tools', 'agents', 'workingDirectory']
@@ -115,6 +116,17 @@ function sessionOf(ctx, sessionId) {
   }
   const cwd = ctx.workingDirectory.get(agent.session)
   return { agent, session: agent.session, cwd }
+}
+
+function previewSnapshotOf(body) {
+  const snapshot = body && body.snapshot
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || !Array.isArray(snapshot.pages)) {
+    throw new DesignerError('invalid-preview', 'snapshot must include a pages array')
+  }
+  if (typeof snapshot.title !== 'string' || snapshot.title.length > 500) {
+    throw new DesignerError('invalid-preview', 'snapshot title is invalid')
+  }
+  return snapshot
 }
 
 function nodeLine(node) {
@@ -359,6 +371,8 @@ export function apply(ctx, config = {}) {
   }
 
   const locate = (sessionId) => sessionOf(ctx, sessionId)
+  const previewHub = createPreviewHub()
+  ctx.effect(() => () => previewHub.close(), 'dsh-design-studio: local preview service')
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
@@ -521,6 +535,23 @@ export function apply(ctx, config = {}) {
           } catch (error) {
             throw new DesignerError('invalid-export', error && error.message ? error.message : String(error))
           }
+          return
+        }
+        if (url.pathname === `${ROUTE}/preview/start`) {
+          if (req.method !== 'POST') throw new DesignerError('unsupported', 'use POST to start a preview')
+          const body = await readJsonBody(req)
+          const { cwd } = locate(body.sessionId)
+          const started = await previewHub.start(store.keyFor(cwd), previewSnapshotOf(body))
+          sendJson(res, 200, { ok: true, url: started.url })
+          return
+        }
+        if (url.pathname === `${ROUTE}/preview/publish`) {
+          if (req.method !== 'POST') throw new DesignerError('unsupported', 'use POST to publish a preview snapshot')
+          const body = await readJsonBody(req)
+          const { cwd } = locate(body.sessionId)
+          const published = previewHub.publish(store.keyFor(cwd), previewSnapshotOf(body))
+          if (!published) throw new DesignerError('preview-not-started', 'start the preview before publishing')
+          sendJson(res, 200, { ok: true })
           return
         }
         throw new DesignerError('not-found', `no route for ${url.pathname}`)

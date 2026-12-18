@@ -373,3 +373,123 @@ test('loading a document from a newer plugin enters the update-required state', 
     globalThis.fetch = previousFetch
   }
 })
+
+test('panel buttons toggle the same panel closed and switch between panels', () => {
+  const store = makeStore()
+  assert.equal(store.state.panelOpen, false)
+  store.togglePanel('layers')
+  assert.equal(store.state.panelOpen, true)
+  assert.equal(store.state.panelTab, 'layers')
+  store.togglePanel('layers')
+  assert.equal(store.state.panelOpen, false)
+  store.togglePanel('layers')
+  store.togglePanel('properties')
+  assert.equal(store.state.panelOpen, true)
+  assert.equal(store.state.panelTab, 'properties')
+  store.togglePanel('properties')
+  assert.equal(store.state.panelOpen, false)
+  assert.doesNotMatch(source, /onClick:\s*\(\)\s*=>\s*store\.openPanel\(/)
+  assert.match(source, /isFullscreen:\s*\(\)\s*=>\s*ctx\.sidebarRight\.isFullscreen\(\)/)
+  assert.match(source, /if \(ctx\.sidebarRight\.isFullscreen\(\)\) ctx\.sidebarRight\.exitFullscreen\(\)/)
+})
+
+test('accent foreground and select menus follow the dark theme tokens', () => {
+  assert.match(source, /--ds-on-accent:\s*var\(--dsw-alias-label-primary-foreground\)/)
+  assert.doesNotMatch(source, /background: var\(--ds-accent\); color: #fff/)
+  assert.doesNotMatch(source, /\.dsh-ds-root \.dsh-ds-send \{ color: #fff; \}/)
+  assert.match(source, /select\.dsh-ds-input option[\s\S]{0,220}background: var\(--ds-panel\);[\s\S]{0,60}color: var\(--ds-text\);/)
+})
+
+test('the injected fullscreen action enters and exits on repeated calls', () => {
+  let fullscreen = false
+  let registered = null
+  const openedTabs = []
+  const ctx = {
+    effect: (callback) => callback(),
+    locale: {
+      register: () => () => {},
+      bind: () => (key) => key,
+      getLocale: () => ({ active: 'zh' }),
+    },
+    sidebarRightTabs: { register: () => () => {} },
+    slots: {
+      inject: (_name, callback) => { callback(); return () => {} },
+      register: (definition) => {
+        if (definition.name === 'sidebar.right.pane.tab') registered = definition
+        return () => {}
+      },
+    },
+    sidebarRight: {
+      isFullscreen: () => fullscreen,
+      enterFullscreen: () => { fullscreen = true },
+      exitFullscreen: () => { fullscreen = false },
+      openTab: (...args) => { openedTabs.push(args) },
+      openTabIn: (...args) => { openedTabs.push(args) },
+    },
+  }
+  mod.apply(ctx)
+  const props = registered.inject('s1')
+  assert.equal(props.isFullscreen(), false)
+  props.toggleFullscreen()
+  assert.equal(props.isFullscreen(), true)
+  props.toggleFullscreen()
+  assert.equal(props.isFullscreen(), false)
+  assert.equal(props.openPreview('http://127.0.0.1:4321/preview/token/'), true)
+  assert.deepEqual(openedTabs, [['browser', { params: { url: 'http://127.0.0.1:4321/preview/token/' } }]])
+  delete ctx.sidebarRight.openTab
+  assert.equal(props.openPreview('http://127.0.0.1:4321/preview/token/'), true)
+  assert.deepEqual(openedTabs[1], ['s1', 'browser', { params: { url: 'http://127.0.0.1:4321/preview/token/' } }])
+})
+
+test('live preview starts a local service and publishes document changes', async () => {
+  const store = makeStore()
+  store.locale = 'zh'
+  const previousFetch = globalThis.fetch
+  const requests = []
+  let opened = null
+  globalThis.fetch = async (url, init) => {
+    const request = { url, method: init.method, body: JSON.parse(init.body) }
+    requests.push(request)
+    if (url.endsWith('/preview/start')) {
+      return { ok: true, text: async () => JSON.stringify({ ok: true, url: 'http://127.0.0.1:4321/preview/token/' }) }
+    }
+    return { ok: true, text: async () => '{"ok":true}' }
+  }
+  store.openPreview = (url) => { opened = url; return true }
+  try {
+    await store.previewHtml()
+    assert.equal(opened, 'http://127.0.0.1:4321/preview/token/')
+    const start = requests[0]
+    assert.equal(start.url, '/dsh-designer/preview/start')
+    assert.equal(start.method, 'POST')
+    assert.equal(start.body.sessionId, 's1')
+    assert.equal(start.body.snapshot.title, 'T')
+    assert.equal(start.body.snapshot.pages.length, 1)
+    assert.equal(start.body.snapshot.pages[0].name, 'Page 1')
+    assert.equal(start.body.snapshot.pages[0].artboards.length, 1)
+    const artboard = start.body.snapshot.pages[0].artboards[0]
+    assert.equal(artboard.id, 'f1')
+    assert.equal(artboard.name, 'F')
+    assert.equal(artboard.w, 390)
+    assert.equal(artboard.h, 844)
+    assert.match(artboard.html, /<!doctype html|<html/i)
+
+    const nextDoc = JSON.parse(JSON.stringify(store.state.doc))
+    nextDoc.nodes[0].name = 'F2'
+    nextDoc.nodes[0].w = 500
+    store.patch({ doc: nextDoc })
+    await store.pushPreview()
+    assert.equal(requests.length, 2)
+    const publish = requests[1]
+    assert.equal(publish.url, '/dsh-designer/preview/publish')
+    assert.equal(publish.method, 'POST')
+    assert.equal(publish.body.sessionId, 's1')
+    assert.equal(publish.body.snapshot.pages[0].artboards[0].name, 'F2')
+    assert.equal(publish.body.snapshot.pages[0].artboards[0].w, 500)
+    await store.pushPreview()
+    assert.equal(requests.length, 2)
+  } finally {
+    store.dispose()
+    globalThis.fetch = previousFetch
+  }
+})

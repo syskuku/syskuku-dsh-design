@@ -51,8 +51,16 @@ window.__ModuleLoader__.load({
       fit: '适应画布',
       zoomFit: '适应',
       fullscreen: '全屏编辑',
+      exitFullscreen: '退出全屏',
       export: '导出',
       exportHtml: '下载 HTML',
+      previewHtml: '实时预览',
+      previewStarting: '正在开启实时预览…',
+      previewStartFailed: '实时预览开启失败：{message}',
+      previewEmpty: '没有可预览的画板',
+      previewCopied: '实时预览已开启，预览地址已复制，请在浏览器中打开。',
+      previewCopyFailed: '实时预览已开启，但无法自动打开。请复制此地址：{url}',
+      previewSyncFailed: '实时预览更新失败，将自动重试。',
       exportZip: '下载 ZIP',
       exportDesign: '导出设计文件',
       importDesign: '导入设计文件',
@@ -300,8 +308,16 @@ window.__ModuleLoader__.load({
       fit: 'Fit',
       zoomFit: 'Fit',
       fullscreen: 'Fullscreen',
+      exitFullscreen: 'Exit fullscreen',
       export: 'Export',
       exportHtml: 'Download HTML',
+      previewHtml: 'Live preview',
+      previewStarting: 'Starting live preview…',
+      previewStartFailed: 'Could not start live preview: {message}',
+      previewEmpty: 'There are no artboards to preview',
+      previewCopied: 'Live preview is ready. Its address was copied; open it in a browser.',
+      previewCopyFailed: 'Live preview is ready, but its tab could not be opened. Copy this address: {url}',
+      previewSyncFailed: 'Live preview could not be updated. Retrying shortly.',
       exportZip: 'Download ZIP',
       exportDesign: 'Export design file',
       importDesign: 'Import design file',
@@ -1414,7 +1430,7 @@ window.__ModuleLoader__.load({
 
     const DESIGN_FORMAT = 'dsh-design'
     const DESIGN_SCHEMA_VERSION = 3
-    const DESIGN_APP_VERSION = '0.2.3'
+    const DESIGN_APP_VERSION = '0.2.4'
     const DESIGN_MIN_READER_VERSION = '0.2.3'
 
     function compareDesignVersions(left, right) {
@@ -2037,6 +2053,7 @@ window.__ModuleLoader__.load({
           exportOpen: false,
           frameExportId: null,
           designExportOpen: false,
+          previewStarting: false,
           briefOpen: false,
           commentMode: false,
           commentDraft: null,
@@ -2061,6 +2078,12 @@ window.__ModuleLoader__.load({
         this.interaction = null
         this.pointerMoveHandler = null
         this.pointerUpHandler = null
+        this.openPreview = null
+        this.previewTimer = null
+        this.previewDoc = null
+        this.previewSending = false
+        this.previewUrl = ''
+        this.previewErrorShown = ''
       }
 
       getState = () => this.state
@@ -3619,6 +3642,108 @@ window.__ModuleLoader__.load({
         downloadBlob(`${name}.html`, new Blob([docToHtml(doc)], { type: 'text/html;charset=utf-8' }))
       }
 
+      buildPreviewSnapshot(doc = this.state.doc) {
+        if (!doc || !Array.isArray(doc.nodes)) return null
+        const source = clone(doc)
+        syncActivePage(source)
+        const pages = Array.isArray(source.pages) ? source.pages : []
+        const seen = new Set()
+        const output = []
+        for (const page of pages) {
+          if (!page || typeof page !== 'object') continue
+          const pageId = page.id || `page-${output.length + 1}`
+          if (seen.has(pageId)) continue
+          seen.add(pageId)
+          const artboards = []
+          for (const node of Array.isArray(page.nodes) ? page.nodes : []) {
+            if (!node || node.type !== 'frame' || node.visible === false) continue
+            artboards.push({
+              id: node.id,
+              name: node.name || '画板',
+              w: Math.max(1, Math.round(Number(node.w) || 1)),
+              h: Math.max(1, Math.round(Number(node.h) || 1)),
+              html: docToHtml({ ...source, title: node.name || source.title, nodes: [node] }),
+            })
+          }
+          if (artboards.length) output.push({ id: pageId, name: page.name || '页面', artboards })
+        }
+        return {
+          title: String(source.title || '未命名设计').slice(0, 500),
+          version: source.version || this.state.version || 0,
+          updatedAt: new Date().toISOString(),
+          pages: output,
+        }
+      }
+
+      async previewHtml(doc = this.state.doc) {
+        if (!doc || this.state.previewStarting) return
+        const snapshot = this.buildPreviewSnapshot(doc)
+        if (!snapshot || !snapshot.pages.length) {
+          this.toast(this.t('previewEmpty'), 'error')
+          return
+        }
+        this.patch({ previewStarting: true })
+        try {
+          const response = await api('/preview/start', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId: this.sessionId, snapshot }),
+          })
+          if (!response || typeof response.url !== 'string' || !response.url) {
+            throw new Error('preview service returned no URL')
+          }
+          this.previewUrl = response.url
+          this.previewDoc = doc
+          this.previewErrorShown = ''
+          this.previewSending = false
+          this.patch({ previewStarting: false })
+          if (!this.previewTimer) {
+            this.previewTimer = setInterval(() => { this.pushPreview() }, 450)
+          }
+          let opened = false
+          try {
+            if (typeof this.openPreview === 'function') opened = this.openPreview(response.url) !== false
+          } catch { opened = false }
+          if (!opened) {
+            try {
+              if (globalThis.navigator && globalThis.navigator.clipboard && typeof globalThis.navigator.clipboard.writeText === 'function') {
+                await globalThis.navigator.clipboard.writeText(response.url)
+              }
+              this.toast(this.t('previewCopied'), 'info')
+            } catch {
+              this.toast(this.t('previewCopyFailed', { url: response.url }), 'error')
+            }
+          }
+        } catch (error) {
+          this.patch({ previewStarting: false })
+          this.toast(this.t('previewStartFailed', { message: error && error.message ? error.message : String(error) }), 'error')
+        }
+      }
+
+      async pushPreview() {
+        if (this.disposed || !this.previewUrl || !this.state.doc || this.previewSending) return
+        if (this.state.doc === this.previewDoc) return
+        const doc = this.state.doc
+        this.previewSending = true
+        try {
+          const snapshot = this.buildPreviewSnapshot(doc)
+          if (!snapshot) return
+          await api('/preview/publish', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId: this.sessionId, snapshot }),
+          })
+          this.previewDoc = doc
+          this.previewErrorShown = ''
+        } catch (error) {
+          const message = error && error.message ? error.message : String(error)
+          if (this.previewErrorShown !== message) {
+            this.previewErrorShown = message
+            this.toast(this.t('previewSyncFailed'), 'error')
+          }
+        } finally {
+          this.previewSending = false
+        }
+      }
+
       exportZip(source = this.state.doc, name = this.safeName()) {
         if (!source) return
         const doc = clone(source)
@@ -4016,6 +4141,11 @@ window.__ModuleLoader__.load({
         if (this.pollTimer) clearInterval(this.pollTimer)
         if (this.updateTimer) clearInterval(this.updateTimer)
         if (this.toastTimer) clearTimeout(this.toastTimer)
+        if (this.previewTimer) {
+          clearInterval(this.previewTimer)
+          this.previewTimer = null
+        }
+        this.previewUrl = ''
         if (this.events) {
           this.events.close()
           this.events = null
@@ -4038,6 +4168,7 @@ window.__ModuleLoader__.load({
         --ds-text: var(--dsw-alias-label-primary);
         --ds-muted: var(--dsw-alias-label-secondary);
         --ds-accent: var(--dsw-alias-brand-primary);
+        --ds-on-accent: var(--dsw-alias-label-primary-foreground);
         --ds-danger: var(--dsw-alias-state-error-primary);
         height: 100%;
         position: relative;
@@ -4053,6 +4184,11 @@ window.__ModuleLoader__.load({
       }
       .dsh-ds-root button { font: inherit; color: inherit; }
       .dsh-ds-root input, .dsh-ds-root textarea, .dsh-ds-root select { font: inherit; color: inherit; }
+      .dsh-ds-root select.dsh-ds-input option,
+      .dsh-ds-root select.dsh-ds-input optgroup {
+        background: var(--ds-panel);
+        color: var(--ds-text);
+      }
       .dsh-ds-toolbar {
         display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
         min-height: 38px; padding: 4px 6px;
@@ -4238,8 +4374,8 @@ window.__ModuleLoader__.load({
       }
       .dsh-ds-handle {
         position: absolute; pointer-events: auto;
-        background: #fff; border-style: solid; border-color: var(--ds-accent);
-        border-radius: 2px; box-shadow: 0 0 0 1px rgba(255,255,255,.65);
+        background: var(--ds-on-accent); border-style: solid; border-color: var(--ds-accent);
+        border-radius: 2px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ds-accent) 45%, transparent);
       }
       .dsh-ds-handle.nw, .dsh-ds-handle.se { cursor: nwse-resize; }
       .dsh-ds-handle.ne, .dsh-ds-handle.sw { cursor: nesw-resize; }
@@ -4251,7 +4387,7 @@ window.__ModuleLoader__.load({
       .dsh-ds-corner-handle {
         position: absolute; pointer-events: auto; cursor: pointer;
         border: 1.5px solid var(--ds-accent); border-radius: 50%;
-        background: #fff; box-sizing: border-box;
+        background: var(--ds-on-accent); box-sizing: border-box;
       }
       .dsh-ds-guide { position: absolute; background: var(--ds-accent); pointer-events: none; opacity: .9; }
       .dsh-ds-hover { position: absolute; pointer-events: none; border: 1px solid color-mix(in srgb, var(--ds-accent) 65%, transparent); }
@@ -4275,9 +4411,9 @@ window.__ModuleLoader__.load({
       .dsh-ds-pin {
         position: absolute; width: 22px; height: 22px; border-radius: 11px 11px 11px 2px;
         display: flex; align-items: center; justify-content: center;
-        background: var(--ds-accent); color: #fff; font-size: 11px; font-weight: 700;
+        background: var(--ds-accent); color: var(--ds-on-accent); font-size: 11px; font-weight: 700;
         box-shadow: 0 3px 10px rgba(15,23,42,.28); cursor: default; user-select: none;
-        border: 1.5px solid #fff;
+        border: 1.5px solid var(--ds-on-accent);
       }
       .dsh-ds-comment-draft {
         position: absolute; z-index: 25; display: flex; flex-direction: column; gap: 6px;
@@ -4297,7 +4433,7 @@ window.__ModuleLoader__.load({
       .dsh-ds-comment-index {
         flex: none; width: 16px; height: 16px; border-radius: 8px;
         display: inline-flex; align-items: center; justify-content: center;
-        background: var(--ds-accent); color: #fff; font-size: 9px; font-weight: 700;
+        background: var(--ds-accent); color: var(--ds-on-accent); font-size: 9px; font-weight: 700;
       }
       .dsh-ds-comment-body { flex: 1; min-width: 0; }
       .dsh-ds-comment-text { font-size: 11px; line-height: 1.45; word-break: break-word; }
@@ -4409,7 +4545,7 @@ window.__ModuleLoader__.load({
         background: var(--ds-bg); color: var(--ds-text); cursor: pointer; font-size: 11px;
       }
       .dsh-ds-btn:hover { background: var(--ds-panel-2); }
-      .dsh-ds-btn.primary { background: var(--ds-accent); border-color: var(--ds-accent); color: #fff; }
+      .dsh-ds-btn.primary { background: var(--ds-accent); border-color: var(--ds-accent); color: var(--ds-on-accent); }
       .dsh-ds-btn.primary:hover { filter: brightness(1.05); }
       .dsh-ds-btn.danger { color: var(--ds-danger); }
       .dsh-ds-btn:disabled { opacity: .4; cursor: default; }
@@ -4453,7 +4589,7 @@ window.__ModuleLoader__.load({
         cursor: pointer; box-shadow: 0 8px 24px rgba(15,23,42,.16);
       }
       .dsh-ds-askcomment:hover { color: var(--ds-text); border-color: var(--ds-accent); }
-      .dsh-ds-askcomment.on { background: var(--ds-accent); border-color: var(--ds-accent); color: #fff; }
+      .dsh-ds-askcomment.on { background: var(--ds-accent); border-color: var(--ds-accent); color: var(--ds-on-accent); }
       .dsh-ds-ask {
         position: relative; flex: 1; min-width: 0;
         min-height: 36px;
@@ -4488,7 +4624,7 @@ window.__ModuleLoader__.load({
       .dsh-ds-askqueue-num {
         flex: none; width: 16px; height: 16px; border-radius: 999px;
         display: inline-flex; align-items: center; justify-content: center;
-        background: var(--ds-accent); color: #fff; font-size: 9px; font-weight: 700;
+        background: var(--ds-accent); color: var(--ds-on-accent); font-size: 9px; font-weight: 700;
       }
       .dsh-ds-askqueue-body { flex: 1; min-width: 0; }
       .dsh-ds-askqueue-target { font-size: 10px; color: var(--ds-muted); }
@@ -4513,10 +4649,10 @@ window.__ModuleLoader__.load({
       .dsh-ds-ask-input:focus { box-shadow: none; }
       .dsh-ds-send {
         width: 28px; height: 28px; flex: none; border: 0; border-radius: 999px;
-        background: var(--ds-accent); color: #fff; cursor: pointer;
+        background: var(--ds-accent); color: var(--ds-on-accent); cursor: pointer;
         display: inline-flex; align-items: center; justify-content: center;
       }
-      .dsh-ds-root .dsh-ds-send { color: #fff; }
+      .dsh-ds-root .dsh-ds-send { color: var(--ds-on-accent); }
       .dsh-ds-send:disabled { opacity: .4; cursor: default; }
       .dsh-ds-toast {
         position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%);
@@ -4820,7 +4956,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function Toolbar({ store, state, t, openFullscreen }) {
+    function Toolbar({ store, state, t, openFullscreen, fullscreen }) {
       const [zoomOpen, setZoomOpen] = useState(false)
       const saveClass = state.saving ? 'saving' : state.dirty ? 'dirty' : ''
       const zoomLabel = state.zoomFit ? t('zoomFit') : `${Math.round(state.zoom * 100)}%`
@@ -4849,7 +4985,7 @@ window.__ModuleLoader__.load({
             }, t('zoomFit')),
           ) : null,
         ),
-        h(IconButton, { icon: 'expand', label: t('fullscreen'), onClick: openFullscreen }),
+        h(IconButton, { icon: 'expand', label: t(fullscreen ? 'exitFullscreen' : 'fullscreen'), active: fullscreen, onClick: openFullscreen }),
         h(IconButton, { icon: 'brief', label: t('brief'), active: state.briefOpen, onClick: () => store.patch({ briefOpen: !state.briefOpen }) }),
         h(IconButton, { icon: 'download', label: t('export'), active: state.exportOpen, onClick: () => store.patch({ exportOpen: !state.exportOpen }) }),
         h(IconButton, { icon: 'settings', label: t('settings'), active: state.settingsOpen, onClick: () => store.patch({ settingsOpen: !state.settingsOpen }) }),
@@ -5035,8 +5171,8 @@ window.__ModuleLoader__.load({
           : null,
         { id: 'duplicate', icon: 'duplicate', title: '复制', onClick: () => store.duplicateSelection() },
         { id: 'remove', icon: 'trash', title: '删除', danger: true, onClick: () => store.deleteSelection() },
-        { id: 'layers', icon: 'layers', title: t('layers'), onClick: () => store.openPanel('layers') },
-        { id: 'props', icon: 'props', title: t('properties'), onClick: () => store.openPanel('properties') },
+        { id: 'layers', icon: 'layers', title: t('layers'), onClick: () => store.togglePanel('layers') },
+        { id: 'props', icon: 'props', title: t('properties'), onClick: () => store.togglePanel('properties') },
         { id: 'comment', icon: 'comment', title: t('comment'), onClick: () => store.toggleCommentPick() },
       ].filter(Boolean)
       const cornerHandles = []
@@ -6174,8 +6310,8 @@ window.__ModuleLoader__.load({
     function BottomPanel({ store, state, t }) {
       return h('div', { className: 'dsh-ds-bottom', style: { height: state.panelOpen ? 196 : 31 } },
         h('div', { className: 'dsh-ds-tabs' },
-          h('button', { type: 'button', className: `dsh-ds-tab${state.panelTab === 'layers' ? ' on' : ''}`, onClick: () => store.patch({ panelTab: 'layers' }) }, t('layers')),
-          h('button', { type: 'button', className: `dsh-ds-tab${state.panelTab === 'properties' ? ' on' : ''}`, onClick: () => store.patch({ panelTab: 'properties' }) }, t('properties')),
+          h('button', { type: 'button', className: `dsh-ds-tab${state.panelTab === 'layers' ? ' on' : ''}`, onClick: () => store.togglePanel('layers') }, t('layers')),
+          h('button', { type: 'button', className: `dsh-ds-tab${state.panelTab === 'properties' ? ' on' : ''}`, onClick: () => store.togglePanel('properties') }, t('properties')),
           h('span', { className: 'dsh-ds-spacer' }),
           h('button', { type: 'button', className: 'dsh-ds-tab', onClick: () => store.patch({ panelOpen: !state.panelOpen }) }, state.panelOpen ? '收起' : '展开'),
         ),
@@ -6563,11 +6699,12 @@ window.__ModuleLoader__.load({
     }
 
     function DesignerBody(props) {
-      const { sessionId, useTabInfo, t, locale, openFullscreen } = props
+      const { sessionId, useTabInfo, t, locale, openFullscreen, isFullscreen, toggleFullscreen, openPreview } = props
       const storeRef = useRef(null)
       if (!storeRef.current) storeRef.current = new EditorStore(sessionId)
       const store = storeRef.current
       store.locale = locale && String(locale).startsWith('zh') ? 'zh' : 'en'
+      store.openPreview = typeof openPreview === 'function' ? openPreview : null
       const state = useSyncExternalStore(store.subscribe, store.getState)
       const tabInfo = useTabInfo()
       const tab = tabInfo.tab
@@ -6581,6 +6718,32 @@ window.__ModuleLoader__.load({
       }, [store])
 
       useEffect(() => { store.setVisible(tab.visible) }, [store, tab.visible])
+
+      const [fullscreen, setFullscreen] = useState(false)
+      useEffect(() => {
+        if (typeof isFullscreen !== 'function') return
+        const sync = () => {
+          try { setFullscreen(Boolean(isFullscreen())) } catch { /* DSH host may be unavailable */ }
+        }
+        sync()
+        const timer = setInterval(sync, 250)
+        window.addEventListener('focus', sync)
+        return () => {
+          clearInterval(timer)
+          window.removeEventListener('focus', sync)
+        }
+      }, [isFullscreen])
+
+      const handleFullscreen = () => {
+        try {
+          if (typeof toggleFullscreen === 'function') toggleFullscreen()
+          else if (typeof openFullscreen === 'function') openFullscreen()
+        } finally {
+          if (typeof isFullscreen === 'function') {
+            try { setFullscreen(Boolean(isFullscreen())) } catch { /* host state may be unavailable */ }
+          }
+        }
+      }
 
       useEffect(() => {
         const element = rootRef.current
@@ -6730,7 +6893,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'dsh-ds-root', ref: rootRef, onPaste },
         h('style', null, CSS),
-        h(Toolbar, { store, state, t, openFullscreen, onImport: triggerImport }),
+        h(Toolbar, { store, state, t, openFullscreen: handleFullscreen, fullscreen, onImport: triggerImport }),
         h('input', {
           ref: importRef, type: 'file', accept: '.syskukudesign,.dshdesign,.json,application/json',
           style: { display: 'none' },
@@ -6745,6 +6908,10 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', onClick: () => store.patch({ exportOpen: false, designExportOpen: true }) }, t('exportDesign')),
           h('button', { type: 'button', onClick: () => { triggerImport(); store.patch({ exportOpen: false }) } }, t('importDesign')),
           h('button', { type: 'button', onClick: () => { store.exportHtml(); store.patch({ exportOpen: false }) } }, t('exportHtml')),
+          h('button', {
+            type: 'button', disabled: state.previewStarting,
+            onClick: () => { store.patch({ exportOpen: false }); store.previewHtml() },
+          }, t(state.previewStarting ? 'previewStarting' : 'previewHtml')),
           h('button', { type: 'button', onClick: () => { store.exportZip(); store.patch({ exportOpen: false }) } }, t('exportZip')),
           h('button', { type: 'button', onClick: () => { store.exportJson(); store.patch({ exportOpen: false }) } }, t('exportJson')),
           h('button', { type: 'button', onClick: () => { store.exportSvg(); store.patch({ exportOpen: false }) } }, t('exportSvg')),
@@ -6864,7 +7031,26 @@ window.__ModuleLoader__.load({
           inject: (sessionId) => ({
             sessionId,
             locale: ctx.locale.getLocale().active,
-            openFullscreen: () => ctx.sidebarRight.enterFullscreen(),
+            isFullscreen: () => ctx.sidebarRight.isFullscreen(),
+            toggleFullscreen: () => {
+              if (ctx.sidebarRight.isFullscreen()) ctx.sidebarRight.exitFullscreen()
+              else ctx.sidebarRight.enterFullscreen()
+            },
+            openPreview: (url) => {
+              try {
+                if (typeof ctx.sidebarRight.openTab === 'function') {
+                  ctx.sidebarRight.openTab('browser', { params: { url } })
+                  return true
+                }
+                if (typeof ctx.sidebarRight.openTabIn === 'function') {
+                  ctx.sidebarRight.openTabIn(sessionId, 'browser', { params: { url } })
+                  return true
+                }
+              } catch (error) {
+                console.error('Syskuku Designer: could not open the local preview tab', error)
+              }
+              return false
+            },
           }),
         }, DesignerBody)), 'dsh-design-studio: tab body')
         ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({

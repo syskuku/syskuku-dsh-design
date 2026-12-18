@@ -9,13 +9,18 @@ import { DocStore, SCHEMA_VERSION } from '../store.js'
 
 function makeContext(cwd) {
   const captured = { routes: [], tools: [] }
+  const cleanups = []
   const followups = []
   const agent = {
     session: { cwd },
     followup(message) { followups.push(message) },
   }
   const ctx = {
-    effect(fn) { return fn() },
+    effect(fn) {
+      const result = fn()
+      if (typeof result === 'function') cleanups.push(result)
+      return result
+    },
     webServer: {
       register(route) {
         captured.routes.push(route)
@@ -31,7 +36,10 @@ function makeContext(cwd) {
     agents: { get(id) { return id === 's1' ? agent : undefined } },
     workingDirectory: { get() { return cwd } },
   }
-  return { ctx, captured, followups }
+  const dispose = async () => {
+    while (cleanups.length) await cleanups.pop()()
+  }
+  return { ctx, captured, followups, dispose }
 }
 
 function request(method, url, body) {
@@ -45,6 +53,8 @@ function request(method, url, body) {
 function response() {
   const state = { status: 200, headers: {}, body: undefined }
   const res = {
+    get statusCode() { return state.status },
+    set statusCode(value) { state.status = value },
     setHeader(name, value) { state.headers[name] = value },
     end(value) {
       state.body = value === undefined ? undefined : JSON.parse(value)
@@ -233,6 +243,89 @@ test('host exposes Flutter project code through the HTTP route and the designer 
     const unchanged = await tool.execute({ action: 'summary' }, exec)
     assert.equal(unchanged.version, fromTool.version)
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('live preview service starts on loopback, publishes snapshots and closes cleanly', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-preview-'))
+  let dispose = async () => {}
+  try {
+    const cwd = path.join(root, 'workspace')
+    const context = makeContext(cwd)
+    dispose = context.dispose
+    const { ctx, captured } = context
+    apply(ctx, { dataDir: root })
+    const route = captured.routes[0]
+    const snapshot = {
+      title: 'Live design', version: 1, updatedAt: '2026-12-18T00:00:00.000Z',
+      pages: [{
+        id: 'page-1', name: '页面', artboards: [{
+          id: 'frame-1', name: '首页', w: 390, h: 844, html: '<!doctype html><html><body>ok</body></html>',
+        }],
+      }],
+    }
+
+    let state = await call(route, 'POST', '/dsh-designer/preview/publish', { sessionId: 's1', snapshot })
+    assert.equal(state.status, 400)
+    assert.equal(state.body.code, 'preview-not-started')
+
+    state = await call(route, 'POST', '/dsh-designer/preview/start', {
+      sessionId: 's1', snapshot: { title: 'Bad', pages: 'not-an-array' },
+    })
+    assert.equal(state.status, 400)
+    assert.equal(state.body.code, 'invalid-preview')
+
+    state = await call(route, 'GET', '/dsh-designer/preview/start')
+    assert.equal(state.status, 405)
+    assert.equal(state.body.code, 'unsupported')
+
+    state = await call(route, 'POST', '/dsh-designer/preview/start', { sessionId: 's1', snapshot })
+    assert.equal(state.status, 200)
+    assert.equal(state.body.ok, true)
+    const previewUrl = state.body.url
+    assert.match(previewUrl, /^http:\/\/127\.0\.0\.1:\d+\/preview\/[A-Za-z0-9_-]+\/$/)
+
+    const pageResponse = await fetch(previewUrl)
+    assert.equal(pageResponse.status, 200)
+    const page = await pageResponse.text()
+    assert.match(page, /Syskuku/)
+    assert.match(page, /new EventSource/)
+    const initial = await (await fetch(previewUrl + 'state')).json()
+    assert.equal(initial.ok, true)
+    assert.equal(initial.snapshot.title, 'Live design')
+
+    const boardResponse = await fetch(previewUrl + 'board/frame-1')
+    assert.equal(boardResponse.status, 200)
+    const board = await boardResponse.text()
+    assert.match(board, />ok<span[^>]*__syskukuSignature/)
+    assert.match(board, /__syskukuStandaloneLive/)
+    assert.match(board, /EventSource\("\.\.\/events"\)/)
+    assert.doesNotMatch(board, /返回预览工作台/)
+    const boardWithBack = await (await fetch(previewUrl + 'board/frame-1?back=1')).text()
+    assert.match(boardWithBack, /返回预览工作台/)
+    assert.match(boardWithBack, /href="\.\.\/"/)
+    assert.equal((await fetch(previewUrl + 'board/not-there')).status, 404)
+
+    const origin = new URL(previewUrl).origin
+    const unknown = await fetch(origin + '/preview/not-the-token/')
+    assert.equal(unknown.status, 404)
+    await unknown.text()
+
+    const updated = {
+      ...snapshot,
+      title: 'Updated live design',
+      pages: [{ ...snapshot.pages[0], artboards: [{ ...snapshot.pages[0].artboards[0], html: '<!doctype html><html><body>updated board</body></html>' }] }],
+    }
+    state = await call(route, 'POST', '/dsh-designer/preview/publish', { sessionId: 's1', snapshot: updated })
+    assert.equal(state.body.ok, true)
+    const next = await (await fetch(previewUrl + 'state')).json()
+    assert.equal(next.snapshot.title, 'Updated live design')
+    assert.match(await (await fetch(previewUrl + 'board/frame-1')).text(), />updated board<span[^>]*__syskukuSignature/)
+
+    await dispose()
+  } finally {
+    await dispose()
     await rm(root, { recursive: true, force: true })
   }
 })

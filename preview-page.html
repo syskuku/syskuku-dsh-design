@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>实时预览 · Syskuku Designer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23ff5f2e'/%3E%3Cpath d='M18 40l5-12L46 5l12 12-23 23-17 5z' fill='%23fff'/%3E%3C/svg%3E">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('syskuku-preview-theme')
+        var theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        document.documentElement.dataset.theme = theme
+      } catch (_) { /* theme simply falls back to light */ }
+    })()
+  </script>
+  <style>
+    :root {
+      --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, "Noto Serif SC", "Songti SC", serif;
+      --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      --bg: #f3efe6;
+      --bg-glow: #fbe5d7;
+      --panel: #fffdf8;
+      --panel-2: #f8f2e7;
+      --ink: #192126;
+      --muted: #66717a;
+      --line: #ded5c5;
+      --line-soft: #ece4d7;
+      --accent: #e8562f;
+      --accent-soft: #ffe5d9;
+      --accent-deep: #b3381d;
+      --success: #1c7659;
+      --success-bg: #d9f1e5;
+      --danger: #b2402e;
+      --danger-bg: #ffe1db;
+      --dot: rgba(25, 33, 38, .12);
+      --mat: #fffefb;
+      --card-shadow: 0 1px 0 rgba(255, 255, 255, .8) inset, 0 22px 46px -24px rgba(44, 36, 25, .28), 0 2px 8px rgba(44, 36, 25, .05);
+      --frame-shadow: 0 18px 46px -18px rgba(33, 27, 18, .35), 0 2px 4px rgba(33, 27, 18, .08);
+      --radius: 18px;
+    }
+    :root[data-theme="dark"] {
+      --bg: #101416;
+      --bg-glow: #2a1b16;
+      --panel: #171d21;
+      --panel-2: #1d2429;
+      --ink: #f1eee5;
+      --muted: #9ba7af;
+      --line: #2a343a;
+      --line-soft: #232c32;
+      --accent: #ff7a50;
+      --accent-soft: #3a221b;
+      --accent-deep: #ff9b7a;
+      --success: #6be0b3;
+      --success-bg: #17362d;
+      --danger: #ff9c90;
+      --danger-bg: #3d221f;
+      --dot: rgba(241, 238, 229, .10);
+      --mat: #0f1315;
+      --card-shadow: 0 25px 50px -22px rgba(0, 0, 0, .7), 0 1px 0 rgba(255, 255, 255, .04) inset;
+      --frame-shadow: 0 24px 54px -18px rgba(0, 0, 0, .8), 0 2px 5px rgba(0, 0, 0, .35);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      overflow: hidden;
+    }
+    button { font: inherit; color: inherit; }
+    button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+    ::selection { background: var(--accent); color: #fff; }
+    .app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-height: 0; }
+
+    .topbar {
+      flex: none;
+      height: 76px;
+      padding: 0 clamp(16px, 2.6vw, 34px);
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--panel) 82%, transparent);
+      position: relative;
+      z-index: 4;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; flex: none; }
+    .brand-mark {
+      width: 38px; height: 38px; display: grid; place-items: center;
+      color: #fff; border-radius: 12px;
+      background: linear-gradient(140deg, #ff8b4d 0%, var(--accent) 55%, #bd3820 100%);
+      box-shadow: 0 8px 18px -8px color-mix(in srgb, var(--accent) 72%, transparent), inset 0 1px 0 rgba(255,255,255,.25);
+    }
+    .brand-mark svg { width: 23px; height: 23px; display: block; }
+    .brand-name { display: flex; flex-direction: column; line-height: 1.05; }
+    .brand-name b { font-family: var(--serif); font-size: 19px; font-weight: 600; letter-spacing: -.015em; }
+    .brand-name small { font-size: 8.5px; letter-spacing: .19em; color: var(--muted); text-transform: uppercase; margin-top: 4px; }
+    .doc-area { flex: 1; min-width: 0; padding-left: 26px; border-left: 1px solid var(--line); }
+    .eyebrow { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 9.5px; font-weight: 700; letter-spacing: .17em; text-transform: uppercase; }
+    .eyebrow::before { content: ""; width: 18px; height: 1px; background: var(--accent); }
+    .doc-title {
+      margin: 4px 0 0;
+      font-family: var(--serif);
+      font-size: clamp(19px, 2.05vw, 27px);
+      font-weight: 500;
+      line-height: 1.25;
+      letter-spacing: -.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .top-actions { flex: none; display: flex; align-items: center; gap: 10px; }
+    .live-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      height: 34px; padding: 0 13px;
+      border-radius: 999px; border: 1px solid var(--line);
+      background: var(--panel); color: var(--muted);
+      font-size: 11.5px; font-weight: 600; white-space: nowrap;
+    }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .7; }
+    .live-pill[data-state="live"] { color: var(--success); background: var(--success-bg); border-color: transparent; }
+    .live-pill[data-state="live"] .live-dot { background: var(--success); opacity: 1; animation: pulse 2.1s ease-out infinite; }
+    .live-pill[data-state="error"] { color: var(--danger); background: var(--danger-bg); border-color: transparent; }
+    .live-pill[data-state="error"] .live-dot { background: var(--danger); opacity: 1; }
+    @keyframes pulse { 0% { box-shadow: 0 0 0 0 currentColor; } 70% { box-shadow: 0 0 0 5px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+    .icon-btn {
+      width: 36px; height: 36px; display: grid; place-items: center;
+      border: 1px solid var(--line); border-radius: 11px;
+      background: var(--panel); cursor: pointer;
+      transition: background .18s ease, border-color .18s ease, transform .18s ease;
+    }
+    .icon-btn:hover { background: var(--panel-2); border-color: var(--line-strong, var(--muted)); }
+    .icon-btn:active { transform: scale(.96); }
+    .icon-btn svg { width: 17px; height: 17px; display: block; }
+    .theme-sun, .theme-moon { display: none; }
+    [data-theme="dark"] .theme-sun { display: block; }
+    [data-theme="light"] .theme-moon { display: block; }
+
+    .workspace { flex: 1; display: flex; min-height: 0; position: relative; }
+    .sidebar {
+      flex: none; width: 282px; min-height: 0;
+      display: flex; flex-direction: column;
+      padding: 25px 17px 19px 18px;
+      background: var(--panel);
+      border-right: 1px solid var(--line);
+    }
+    .side-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 13px; }
+    .side-kicker { font-size: 10px; font-weight: 700; letter-spacing: .18em; color: var(--muted); }
+    .count-badge { min-width: 25px; height: 22px; display: inline-grid; place-items: center; padding: 0 7px; border: 1px solid var(--line); border-radius: 7px; font: 600 10.5px var(--mono); color: var(--muted); }
+    .nav-all {
+      width: 100%; display: flex; align-items: center; gap: 11px;
+      padding: 12px 13px; border: 1px solid var(--line); border-radius: 13px;
+      background: transparent; cursor: pointer; text-align: left;
+      transition: background .18s ease, border-color .18s ease, transform .18s ease;
+    }
+    .nav-all:hover { background: var(--panel-2); }
+    .nav-all:active { transform: scale(.985); }
+    .nav-all-icon { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; background: var(--panel-2); color: var(--muted); }
+    .nav-all-icon svg { width: 16px; height: 16px; display: block; }
+    .nav-all-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; flex: 1; }
+    .nav-all-copy strong { font-size: 12.5px; font-weight: 650; letter-spacing: .01em; }
+    .nav-all-copy small { font-size: 10px; color: var(--muted); }
+    .nav-all-arrow { color: var(--muted); opacity: .55; flex: none; }
+    .nav-all[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); box-shadow: 0 10px 20px -14px rgba(0,0,0,.5); }
+    .nav-all[aria-pressed="true"] .nav-all-icon { background: color-mix(in srgb, var(--bg) 15%, transparent); color: var(--bg); }
+    .nav-all[aria-pressed="true"] small, .nav-all[aria-pressed="true"] .nav-all-arrow { color: color-mix(in srgb, var(--bg) 66%, transparent); }
+    .nav-pages { margin-top: 18px; overflow-y: auto; padding: 0 1px 6px 0; flex: 1; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .nav-group + .nav-group { margin-top: 21px; }
+    .nav-group-title { margin: 0 8px 8px; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 9.5px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; }
+    .nav-group-title::after { content: ""; flex: 1; height: 1px; background: var(--line-soft); }
+    .nav-group-title span { color: var(--accent); font-family: var(--mono); letter-spacing: .02em; }
+    .nav-group-title em { font-style: normal; font-family: var(--mono); letter-spacing: 0; opacity: .7; }
+    .nav-item {
+      width: 100%; display: flex; align-items: center; gap: 10px;
+      margin: 2px 0; padding: 8px 8px 8px 10px;
+      border: 1px solid transparent; border-radius: 11px;
+      background: transparent; cursor: pointer; text-align: left;
+      transition: background .15s ease, border-color .15s ease;
+    }
+    .nav-item:hover { background: var(--panel-2); }
+    .nav-item[aria-pressed="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+    .nav-number { flex: none; width: 29px; height: 29px; display: grid; place-items: center; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); font: 600 10px var(--mono); background: var(--panel); }
+    .nav-item[aria-pressed="true"] .nav-number { color: #fff; background: var(--accent); border-color: var(--accent); }
+    .nav-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .nav-name { display: block; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .nav-dim { display: block; color: var(--muted); font: 10px var(--mono); }
+    .nav-arrow { flex: none; color: var(--muted); opacity: 0; transition: opacity .15s ease, transform .15s ease; }
+    .nav-item:hover .nav-arrow, .nav-item[aria-pressed="true"] .nav-arrow { opacity: .8; transform: translateX(1px); }
+    .side-foot { flex: none; display: flex; align-items: center; gap: 7px; margin: 16px 7px 0; padding-top: 14px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 10px; line-height: 1.45; }
+    .side-foot i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+
+    .stage {
+      flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden;
+      background:
+        radial-gradient(900px 520px at 76% -12%, var(--bg-glow), transparent 62%),
+        radial-gradient(var(--dot) 1px, transparent 1.2px);
+      background-size: auto, 23px 23px;
+    }
+    .boot {
+      position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 15px;
+      background: var(--bg); color: var(--muted); font-size: 12px; letter-spacing: .04em;
+      transition: opacity .25s ease, visibility .25s ease;
+    }
+    .is-ready .boot { opacity: 0; visibility: hidden; pointer-events: none; }
+    .boot-mark { width: 46px; height: 46px; border-radius: 15px; background: linear-gradient(140deg, #ff8b4d, var(--accent)); box-shadow: 0 18px 34px -15px color-mix(in srgb, var(--accent) 60%, transparent); animation: breathe 1.8s ease-in-out infinite; }
+    @keyframes breathe { 50% { transform: translateY(-4px) rotate(2deg); } }
+
+    .overview { height: 100%; overflow: auto; padding: 38px clamp(20px, 4vw, 62px) 72px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .overview-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 28px; flex-wrap: wrap; padding-bottom: 27px; margin-bottom: 30px; border-bottom: 1px solid var(--line); }
+    .section-kicker { display: flex; align-items: center; gap: 8px; margin: 0 0 9px; color: var(--accent-deep); font-size: 10px; font-weight: 750; letter-spacing: .18em; text-transform: uppercase; }
+    .section-kicker::before { content: ""; width: 21px; height: 2px; background: var(--accent); }
+    .overview-title { margin: 0; font-family: var(--serif); font-size: clamp(31px, 3.8vw, 48px); font-weight: 500; letter-spacing: -.035em; line-height: 1.05; }
+    .overview-title span { color: var(--muted); font-size: 14px; font-family: var(--sans); font-weight: 500; letter-spacing: 0; margin-left: 9px; vertical-align: 9px; }
+    .overview-note { margin: 0; max-width: 370px; color: var(--muted); font-size: 12px; line-height: 1.75; text-align: right; }
+    .page-block + .page-block { margin-top: 44px; }
+    .page-head { display: flex; align-items: center; gap: 11px; margin: 0 0 16px; }
+    .page-index { font: 600 10px var(--mono); color: var(--accent-deep); letter-spacing: .08em; }
+    .page-name { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: .01em; }
+    .page-rule { flex: 1; height: 1px; background: var(--line); }
+    .page-count { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+    .artboard-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); gap: 22px; align-items: start; }
+    .ab-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: var(--card-shadow); transition: transform .2s ease, border-color .2s ease; }
+    .ab-card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); }
+    .ab-card-head { width: 100%; display: flex; align-items: center; gap: 11px; padding: 14px 16px 13px; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; cursor: pointer; text-align: left; }
+    .ab-index { flex: none; font-family: var(--serif); font-size: 22px; line-height: 1; color: var(--accent-deep); letter-spacing: -.05em; }
+    .ab-heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .ab-name { font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ab-dim { font: 10px var(--mono); color: var(--muted); }
+    .ab-open { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10.5px; transition: color .16s ease; }
+    .ab-card:hover .ab-open, .ab-card-head:focus-visible .ab-open { color: var(--accent-deep); }
+    .ab-open-icon { transition: transform .18s ease; }
+    .ab-card:hover .ab-open-icon { transform: translate(2px, -2px); }
+    .ab-preview { padding: 24px 21px 22px; display: flex; justify-content: center; cursor: zoom-in; background-image: radial-gradient(var(--dot) 1px, transparent 1px); background-size: 17px 17px; }
+    .thumb-measure { width: 100%; display: flex; justify-content: center; align-items: flex-start; }
+    .frame-view { position: relative; flex: none; overflow: hidden; border-radius: 12px; background: #fff; box-shadow: var(--frame-shadow); transition: width .16s ease, height .16s ease; }
+    .frame-view iframe { position: absolute; top: 0; left: 0; border: 0; display: block; pointer-events: none; transform-origin: top left; background: #fff; }
+    .empty-state { min-height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 40px; text-align: center; color: var(--muted); }
+    .empty-state strong { color: var(--ink); font-family: var(--serif); font-size: 25px; font-weight: 500; letter-spacing: -.02em; }
+    .empty-state p { margin: 0; max-width: 420px; font-size: 12px; line-height: 1.8; }
+
+    .single-view { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+    .view-toolbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 61px; padding: 10px clamp(18px, 3vw, 38px); border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(12px); }
+    .crumbs { display: flex; align-items: center; gap: 9px; min-width: 0; color: var(--muted); font-size: 11px; }
+    .crumb-back { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 6px 8px; margin-left: -8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; transition: background .15s ease, color .15s ease; }
+    .crumb-back:hover { background: var(--panel); color: var(--ink); }
+    .crumb-back svg { width: 14px; height: 14px; display: block; }
+    .crumb-sep { color: var(--line-strong, var(--line)); flex: none; }
+    .crumb-page { white-space: nowrap; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+    .crumb-current { color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42vw; }
+    .view-meta { flex: none; color: var(--muted); font: 10px var(--mono); white-space: nowrap; }
+    .zoom-group { flex: none; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    .zoom-btn { height: 28px; min-width: 28px; padding: 0 8px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; font: 600 11px var(--sans); transition: background .15s ease, color .15s ease; }
+    .zoom-btn:hover { background: var(--panel-2); color: var(--ink); }
+    .zoom-btn svg { width: 13px; height: 13px; }
+    .zoom-label { width: 45px; text-align: center; color: var(--ink); font: 600 10px var(--mono); }
+    .zoom-fit[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+    .single-stage { flex: 1; min-height: 0; overflow: auto; padding: 32px clamp(20px, 4vw, 54px) 52px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .single-inner { display: flex; justify-content: center; width: max-content; min-width: 100%; }
+    .single-badge { position: absolute; left: 25px; bottom: 20px; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 10px; pointer-events: none; }
+    .single-badge i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    [hidden] { display: none !important; }
+
+    @media (max-width: 880px) {
+      .topbar { height: 66px; gap: 13px; }
+      .brand-name small { display: none; }
+      .brand-name b { font-size: 16px; }
+      .brand-mark { width: 32px; height: 32px; border-radius: 10px; }
+      .brand-mark svg { width: 20px; height: 20px; }
+      .doc-area { padding-left: 14px; border-left: 0; }
+      .doc-title { font-size: 18px; }
+      .eyebrow { display: none; }
+      .live-pill { padding: 0 10px; font-size: 10.5px; }
+      .workspace { flex-direction: column; }
+      .sidebar { width: auto; max-height: 162px; padding: 13px 16px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .side-head { padding: 0 3px 9px; }
+      .nav-pages { display: flex; gap: 15px; margin-top: 9px; overflow-y: hidden; overflow-x: auto; padding-bottom: 4px; }
+      .nav-group + .nav-group { margin-top: 0; }
+      .nav-group { flex: 0 0 auto; }
+      .nav-group-title { margin: 0 4px 5px; }
+      .nav-item { width: 188px; }
+      .side-foot { display: none; }
+      .nav-all { padding: 8px 11px; }
+      .nav-all-icon { width: 25px; height: 25px; }
+      .overview { padding: 26px 18px 50px; }
+      .overview-head { margin-bottom: 23px; padding-bottom: 20px; }
+      .overview-note { text-align: left; }
+      .view-meta { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+  
+    /* Preview workbench additions: search, deep links, quick switching */
+    .nav-search-wrap { position: relative; margin: 0 0 9px; }
+    .nav-search {
+      width: 100%; height: 34px; padding: 0 31px 0 11px;
+      border: 1px solid var(--line); border-radius: 10px;
+      background: var(--panel-2); color: var(--ink);
+      font: 11px var(--sans); outline: none;
+      transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
+    }
+    .nav-search::placeholder { color: var(--muted); opacity: .8; }
+    .nav-search:focus { background: var(--panel); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .nav-search-clear {
+      position: absolute; right: 5px; top: 5px; width: 24px; height: 24px; padding: 0;
+      display: grid; place-items: center; border: 0; border-radius: 7px;
+      background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1;
+    }
+    .nav-search-clear:hover { background: var(--panel); color: var(--ink); }
+    .nav-empty { padding: 20px 10px; color: var(--muted); font-size: 11px; line-height: 1.8; }
+    .nav-item.is-updated { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent-soft) 72%, transparent); }
+    .ab-card.is-updated { box-shadow: 0 0 0 2px var(--accent), var(--card-shadow); }
+    .side-foot { justify-content: space-between; flex-wrap: wrap; }
+    .side-foot > span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+    .side-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; margin: 10px 7px 0; color: var(--muted); font-size: 9.5px; line-height: 1.3; }
+    .side-keys span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+    .side-keys kbd { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--panel-2); color: var(--ink); font: 600 9px var(--mono); }
+    .view-actions { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+    .view-nav { flex: none; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    .view-step { min-width: 26px; width: 26px; height: 28px; padding: 0; }
+    .view-step:disabled { opacity: .28; cursor: default; pointer-events: none; }
+    .view-count { min-width: 39px; text-align: center; color: var(--muted); font: 600 9.5px var(--mono); }
+    .zoom-one { min-width: 36px; padding: 0 7px; font-size: 10.5px; }
+    .zoom-one[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+    .clean-link { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 8px; border-radius: 8px; color: var(--muted); font-size: 11px; text-decoration: none; white-space: nowrap; transition: background .15s ease, color .15s ease; }
+    .clean-link:hover { background: var(--panel); color: var(--ink); }
+    .clean-link svg { width: 12px; height: 12px; }
+    .toast { position: fixed; left: 50%; bottom: 25px; z-index: 30; max-width: calc(100vw - 30px); transform: translate(-50%, 8px); padding: 9px 15px; border-radius: 999px; background: var(--ink); color: var(--bg); box-shadow: 0 10px 28px -10px rgba(0, 0, 0, .45); font-size: 11.5px; line-height: 1.4; opacity: 0; pointer-events: none; transition: opacity .16s ease, transform .16s ease; }
+    .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+    @media (max-width: 880px) {
+      .sidebar { max-height: 194px; }
+      .side-keys { display: none; }
+      .view-actions { gap: 6px; max-width: 62vw; overflow-x: auto; padding-bottom: 2px; justify-content: flex-start; }
+      .view-count { min-width: 35px; }
+      .clean-link { padding: 0 5px; }
+      .view-toolbar { gap: 8px; }
+    }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand" aria-label="Syskuku Designer">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 19.4 6 13.3 14.9 4.4a1.2 1.2 0 0 1 1.7 0l3 3a1.2 1.2 0 0 1 0 1.7L10.7 18l-6.1 1.4Z"/><path d="m12.8 6.5 4.7 4.7"/><path d="M6 13.3 10.7 18"/></svg>
+        </span>
+        <span class="brand-name"><b>Syskuku</b><small>Designer · Live</small></span>
+      </div>
+      <div class="doc-area">
+        <div class="eyebrow" id="docMeta">Live workbench</div>
+        <h1 class="doc-title" id="docTitle">正在读取设计稿…</h1>
+      </div>
+      <div class="top-actions">
+        <button type="button" class="icon-btn" id="copyLink" aria-label="复制当前预览链接" title="复制当前预览链接（Ctrl+C 可通过地址栏）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11 6.8"/><path d="M14 10.5a4 4 0 0 0-5.7 0L5.5 13.3a4 4 0 0 0 5.7 5.7l1.8-1.8"/></svg>
+        </button>
+        <div class="live-pill" id="liveStatus" data-state="connecting" role="status" aria-live="polite">
+          <span class="live-dot" aria-hidden="true"></span><span id="statusText">连接中…</span>
+        </div>
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="切换明暗主题" title="切换明暗主题">
+          <svg class="theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 15.3A8.7 8.7 0 0 1 8.7 3.4 8.7 8.7 0 1 0 20.6 15.3Z"/></svg>
+          <svg class="theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="画板导航">
+        <div class="side-head"><span class="side-kicker">ARTBOARDS</span><span class="count-badge" id="sideCount">0</span></div>
+        <div class="nav-search-wrap">
+          <input class="nav-search" id="navSearch" type="text" inputmode="search" placeholder="搜索画板 / 页面（ / ）" autocomplete="off" spellcheck="false" aria-label="搜索画板或页面">
+          <button type="button" class="nav-search-clear" id="navClear" aria-label="清空搜索" hidden>×</button>
+        </div>
+        <button type="button" class="nav-all" id="allButton" aria-pressed="true">
+          <span class="nav-all-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></svg></span>
+          <span class="nav-all-copy"><strong>整体预览</strong><small>全部画板 · 所有页面</small></span>
+          <span class="nav-all-arrow" aria-hidden="true">→</span>
+        </button>
+        <div class="nav-empty" id="navEmpty" hidden>没有找到匹配的画板。<br>按 Esc 清空搜索。</div>
+        <nav class="nav-pages" id="navPages" aria-label="画板列表"></nav>
+        <div class="side-foot"><span><i aria-hidden="true"></i>实时同步</span><span id="lastSync">等待同步…</span></div>
+        <div class="side-keys" aria-hidden="true"><span><kbd>/</kbd>搜索</span><span><kbd>←</kbd><kbd>→</kbd>切画板</span><span><kbd>Esc</kbd>回整体</span></div>
+      </aside>
+      <main class="stage" id="mount">
+        <div class="boot" id="boot"><span class="boot-mark" aria-hidden="true"></span><span>正在准备实时画布…</span></div>
+      </main>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      'use strict'
+      const $ = (id) => document.getElementById(id)
+      const ui = {
+        docMeta: $('docMeta'), docTitle: $('docTitle'), liveStatus: $('liveStatus'), statusText: $('statusText'),
+        themeToggle: $('themeToggle'), copyLink: $('copyLink'), sideCount: $('sideCount'), navSearch: $('navSearch'),
+        navClear: $('navClear'), navEmpty: $('navEmpty'), navPages: $('navPages'), navPagesHost: $('navPages'),
+        lastSync: $('lastSync'), allButton: $('allButton'), mount: $('mount'), toast: $('toast'),
+      }
+      const SVG = {
+        arrowLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5 7.5 12l7 7"/></svg>',
+        arrowRight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 5l7 7-7 7"/></svg>',
+        arrowUpRight: '<svg class="ab-open-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>',
+        minus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>',
+        plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+      }
+      function routeFromHash() {
+        const match = /^#\/board\/(.+)$/.exec(location.hash || '')
+        if (!match) return 'all'
+        try { return decodeURIComponent(match[1]) } catch (_) { return 'all' }
+      }
+      function hashFor(id) { return id === 'all' ? '#/' : '#/board/' + encodeURIComponent(id) }
+      const state = {
+        snapshot: null, pages: [], flat: [], current: routeFromHash(), query: '',
+        zoomMode: 'fit', manualScale: 1, fitScale: 1,
+        controls: null, iframeById: new Map(), navEls: new Map(), cardEls: new Map(),
+        updatedIds: new Set(),
+      }
+      let source = null
+      let resizeObserver = null
+      let recalcMap = new Map()
+      let pollTimer = null
+      let statusTimer = null
+      let updatedTimer = null
+      let toastTimer = null
+      let lastConnected = false
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag)
+        if (className) node.className = className
+        if (text !== undefined && text !== null) node.textContent = String(text)
+        return node
+      }
+      function icon(name) {
+        const span = el('span', 'icon-shell')
+        span.innerHTML = SVG[name]
+        return span.firstChild
+      }
+      function pad(value) { return String(value).padStart(2, '0') }
+      function dimensions(artboard) { return Math.round(artboard.w) + ' × ' + Math.round(artboard.h) }
+      function clockNow() {
+        const date = new Date()
+        return [pad(date.getHours()), pad(date.getMinutes()), pad(date.getSeconds())].join(':')
+      }
+      function normalizeSnapshot(raw) {
+        if (!raw || typeof raw !== 'object' || !Array.isArray(raw.pages)) return null
+        const pages = raw.pages.map((page, pageIndex) => ({
+          id: String(page.id || ('page-' + pageIndex)),
+          name: String(page.name || ('页面 ' + (pageIndex + 1))),
+          artboards: Array.isArray(page.artboards) ? page.artboards.filter((item) => item && item.id && typeof item.html === 'string').map((item) => ({
+            id: String(item.id), name: String(item.name || '未命名画板'),
+            w: Math.max(1, Number(item.w) || 1), h: Math.max(1, Number(item.h) || 1), html: item.html,
+          })) : [],
+        }))
+        const flat = []
+        pages.forEach((page, pageIndex) => {
+          page.artboards.forEach((artboard) => {
+            artboard.pageId = page.id
+            artboard.pageName = page.name
+            artboard.pageIndex = pageIndex
+            artboard.index = flat.length
+            flat.push(artboard)
+          })
+        })
+        return {
+          title: String(raw.title || '未命名设计'), version: raw.version,
+          updatedAt: raw.updatedAt || '', pages, flat,
+        }
+      }
+      function navigationShape(snapshot) {
+        return JSON.stringify(snapshot.pages.map((page) => [page.id, page.name, page.artboards.map((a) => [a.id, a.name, a.w, a.h])]))
+      }
+      function setLive(mode, message) {
+        ui.liveStatus.dataset.state = mode
+        ui.statusText.textContent = message
+        lastConnected = mode === 'live'
+      }
+      function setLiveTransient(message) {
+        if (statusTimer) clearTimeout(statusTimer)
+        ui.liveStatus.dataset.state = 'live'
+        ui.statusText.textContent = message
+        statusTimer = setTimeout(() => {
+          statusTimer = null
+          if (source && source.readyState === 1) setLive('live', '实时同步中')
+        }, 2200)
+      }
+      function updateHead() {
+        const snapshot = state.snapshot
+        if (!snapshot) return
+        const pageCount = snapshot.pages.length
+        const boardCount = snapshot.flat.length
+        ui.docMeta.textContent = 'LIVE WORKBENCH · ' + pageCount + ' 页 · ' + boardCount + ' 画板 · v' + (snapshot.version ?? '—')
+        ui.docTitle.textContent = snapshot.title
+        document.title = snapshot.title + ' · 实时预览'
+        ui.sideCount.textContent = String(boardCount)
+        ui.sideCount.title = boardCount + ' 个画板 / ' + pageCount + ' 个页面 · v' + (snapshot.version ?? '—')
+        ui.lastSync.textContent = '最近同步 ' + clockNow()
+      }
+      function updateRouteFromHash() {
+        let wanted = routeFromHash()
+        if (wanted !== 'all' && !state.flat.some((item) => item.id === wanted)) wanted = 'all'
+        if ((location.hash || '') !== hashFor(wanted)) history.replaceState(null, '', hashFor(wanted))
+        if (state.current === wanted) return
+        state.current = wanted
+        if (state.snapshot) { renderNav(); renderStage() }
+      }
+      function selectArtboard(id) {
+        if (state.current === id) return
+        const next = hashFor(id)
+        if ((location.hash || '') === next) updateRouteFromHash()
+        else location.hash = next
+      }
+      function selectAll() {
+        if (state.current === 'all' && (location.hash || '') === '#/') return
+        const next = '#/'
+        if ((location.hash || '') === next) updateRouteFromHash()
+        else location.hash = next
+      }
+      function clearSearch() {
+        if (!state.query) return
+        state.query = ''
+        ui.navSearch.value = ''
+        renderNav()
+        ui.navSearch.focus()
+      }
+      function renderNav() {
+        const snapshot = state.snapshot
+        if (!snapshot) return
+        ui.allButton.setAttribute('aria-pressed', state.current === 'all' ? 'true' : 'false')
+        ui.navClear.hidden = !state.query
+        const query = state.query.trim().toLowerCase()
+        const fragment = document.createDocumentFragment()
+        state.navEls = new Map()
+        let shown = 0
+        snapshot.pages.forEach((page, pageIndex) => {
+          const matching = page.artboards.filter((artboard) => !query
+            || artboard.id === state.current
+            || (page.name + '\n' + artboard.name).toLowerCase().includes(query))
+          if (!matching.length) return
+          shown += matching.length
+          const group = el('section', 'nav-group')
+          const title = el('div', 'nav-group-title')
+          title.append(el('span', null, 'P' + pad(pageIndex + 1)), document.createTextNode(page.name), el('em', null, pad(page.artboards.length)))
+          group.append(title)
+          matching.forEach((artboard) => {
+            const button = el('button', 'nav-item')
+            button.type = 'button'
+            button.dataset.boardId = artboard.id
+            button.setAttribute('aria-pressed', state.current === artboard.id ? 'true' : 'false')
+            button.title = artboard.name + ' · ' + dimensions(artboard)
+            button.append(el('span', 'nav-number', pad(artboard.index + 1)))
+            const copy = el('span', 'nav-copy')
+            copy.append(el('span', 'nav-name', artboard.name), el('span', 'nav-dim', dimensions(artboard)))
+            button.append(copy)
+            const arrow = el('span', 'nav-arrow'); arrow.textContent = '›'; arrow.setAttribute('aria-hidden', 'true'); button.append(arrow)
+            button.addEventListener('click', () => selectArtboard(artboard.id))
+            group.append(button)
+            state.navEls.set(artboard.id, button)
+          })
+          fragment.append(group)
+        })
+        ui.navPages.replaceChildren(fragment)
+        ui.navEmpty.hidden = shown > 0
+      }
+      function rememberObservers() {
+        if (resizeObserver) resizeObserver.disconnect()
+        recalcMap = new Map()
+        resizeObserver = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const recalc = recalcMap.get(entry.target)
+            if (recalc) recalc(entry.contentRect.width, entry.contentRect.height)
+          }
+        })
+      }
+      function observe(target, recalc) {
+        recalcMap.set(target, recalc)
+        resizeObserver.observe(target)
+      }
+      function makeFrame(artboard) {
+        const iframe = document.createElement('iframe')
+        iframe.className = 'ab-frame'
+        iframe.setAttribute('sandbox', 'allow-scripts')
+        iframe.setAttribute('title', artboard.name + ' 的界面预览')
+        iframe.setAttribute('scrolling', 'no')
+        iframe.dataset.boardId = artboard.id
+        iframe.style.width = (artboard.w + 104) + 'px'
+        iframe.style.height = (artboard.h + 128) + 'px'
+        iframe.srcdoc = artboard.html
+        iframe.__previewHtml = artboard.html
+        state.iframeById.set(artboard.id, iframe)
+        return iframe
+      }
+      function frameView(artboard) {
+        const view = el('div', 'frame-view')
+        view.dataset.boardId = artboard.id
+        view.append(makeFrame(artboard))
+        return view
+      }
+      function setFrameScale(view, artboard, scale) {
+        const naturalW = artboard.w + 104
+        const naturalH = artboard.h + 128
+        view.style.width = Math.max(1, Math.round(naturalW * scale)) + 'px'
+        view.style.height = Math.max(1, Math.round(naturalH * scale)) + 'px'
+        const iframe = view.firstElementChild
+        if (iframe) iframe.style.transform = 'scale(' + scale + ')'
+      }
+      function clearUpdatedMarks() {
+        if (updatedTimer) { clearTimeout(updatedTimer); updatedTimer = null }
+        for (const node of state.navEls.values()) node.classList.remove('is-updated')
+        for (const node of state.cardEls.values()) node.classList.remove('is-updated')
+        state.updatedIds.clear()
+      }
+      function markUpdated(ids) {
+        if (!ids.length) return
+        clearUpdatedMarks()
+        state.updatedIds = new Set(ids)
+        for (const id of ids) {
+          const nav = state.navEls.get(id)
+          if (nav) nav.classList.add('is-updated')
+          const card = state.cardEls.get(id)
+          if (card) card.classList.add('is-updated')
+        }
+        updatedTimer = setTimeout(clearUpdatedMarks, 3200)
+      }
+      function showToast(message) {
+        if (!message) return
+        ui.toast.textContent = message
+        ui.toast.classList.add('is-visible')
+        if (toastTimer) clearTimeout(toastTimer)
+        toastTimer = setTimeout(() => { ui.toast.classList.remove('is-visible'); toastTimer = null }, 2000)
+      }
+      function applySnapshot(raw) {
+        const next = normalizeSnapshot(raw)
+        if (!next) return
+        const previous = state.snapshot
+        const previousById = new Map(state.flat.map((a) => [a.id, a]))
+        const nextById = new Map(next.flat.map((a) => [a.id, a]))
+        const changedHtml = []
+        const changedNames = []
+        if (previous) {
+          for (const artboard of next.flat) {
+            const before = previousById.get(artboard.id)
+            if (!before) continue
+            if (before.html !== artboard.html) changedHtml.push(artboard.id)
+            if (before.name !== artboard.name) changedNames.push(artboard.name)
+          }
+        }
+        const navChanged = !previous || navigationShape(previous) !== navigationShape(next)
+        if (state.current !== 'all' && !nextById.has(state.current)) {
+          state.current = 'all'
+          history.replaceState(null, '', '#/')
+        }
+        if (!location.hash) history.replaceState(null, '', '#/')
+        state.snapshot = next
+        state.pages = next.pages
+        state.flat = next.flat
+        updateHead()
+        if (!previous) {
+          renderNav()
+          renderStage()
+        } else if (navChanged) {
+          renderNav()
+          renderStage()
+        } else if (changedHtml.length) {
+          for (const id of changedHtml) {
+            const frame = state.iframeById.get(id)
+            if (!frame) continue
+            const artboard = nextById.get(id)
+            if (artboard.html !== frame.__previewHtml) {
+              frame.srcdoc = artboard.html
+              frame.__previewHtml = artboard.html
+            }
+          }
+        }
+        if (previous && changedHtml.length) {
+          markUpdated(changedHtml)
+          const name = nextById.get(changedHtml[0])?.name
+          setLiveTransient(changedHtml.length === 1 ? '已更新「' + name + '」' : '已更新 ' + changedHtml.length + ' 个画板')
+        }
+        document.body.classList.add('is-ready')
+      }
+      function renderStage() {
+        if (!state.snapshot) return
+        if (updatedTimer) { clearTimeout(updatedTimer); updatedTimer = null }
+        state.controls = null
+        state.iframeById = new Map()
+        state.cardEls = new Map()
+        rememberObservers()
+        const artboard = state.current === 'all' ? null : state.flat.find((item) => item.id === state.current)
+        const root = artboard ? renderSingle(artboard) : renderOverview()
+        if (root) ui.mount.replaceChildren(root)
+        requestAnimationFrame(() => {
+          for (const [target, recalc] of recalcMap.entries()) {
+            if (target.isConnected) recalc(target.getBoundingClientRect().width, target.getBoundingClientRect().height)
+          }
+        })
+      }
+      function renderOverview() {
+        const snapshot = state.snapshot
+        const overview = el('div', 'overview')
+        const head = el('header', 'overview-head')
+        const copy = el('div')
+        copy.append(el('p', 'section-kicker', 'Workbench'))
+        const heading = el('h2', 'overview-title')
+        heading.append(document.createTextNode('整体预览'), el('span', null, snapshot.flat.length + ' 个画板'))
+        copy.append(heading)
+        head.append(copy, el('p', 'overview-note', '先在这里看全貌，点画板进单页走查。左侧可搜索、用 ← → 连续翻看；地址会记住你正在看的画板。改动只刷新变动的那一张。'))
+        overview.append(head)
+        if (!snapshot.flat.length) {
+          const empty = el('div', 'empty-state')
+          empty.append(el('strong', null, '还没有可预览的画板'), el('p', null, '在 Syskuku Designer 中新建一个画板，或者把它添回这一页；这里会自动显示出来。'))
+          overview.append(empty)
+          return overview
+        }
+        snapshot.pages.forEach((page, pageIndex) => {
+          if (!page.artboards.length) return
+          const block = el('section', 'page-block')
+          const pageHead = el('div', 'page-head')
+          pageHead.append(el('span', 'page-index', 'PAGE ' + pad(pageIndex + 1)), el('h3', 'page-name', page.name), el('div', 'page-rule'), el('span', 'page-count', page.artboards.length + ' 张画板'))
+          block.append(pageHead)
+          const grid = el('div', 'artboard-grid')
+          page.artboards.forEach((artboard) => {
+            const card = el('article', 'ab-card')
+            card.dataset.boardId = artboard.id
+            const openBtn = el('button', 'ab-card-head')
+            openBtn.type = 'button'
+            openBtn.setAttribute('aria-label', '打开 ' + artboard.name + ' 的画板预览')
+            openBtn.append(el('span', 'ab-index', pad(artboard.index + 1)))
+            const headingWrap = el('span', 'ab-heading')
+            headingWrap.append(el('span', 'ab-name', artboard.name), el('span', 'ab-dim', dimensions(artboard)))
+            openBtn.append(headingWrap)
+            const openLabel = el('span', 'ab-open', '查看画板')
+            openLabel.append(icon('arrowUpRight'))
+            openBtn.append(openLabel)
+            openBtn.addEventListener('click', () => selectArtboard(artboard.id))
+            const preview = el('div', 'ab-preview')
+            preview.title = '查看 ' + artboard.name
+            preview.addEventListener('click', () => selectArtboard(artboard.id))
+            const measure = el('div', 'thumb-measure')
+            const view = frameView(artboard)
+            measure.append(view)
+            preview.append(measure)
+            card.append(openBtn, preview)
+            grid.append(card)
+            state.cardEls.set(artboard.id, card)
+            observe(measure, () => {
+              const width = measure.getBoundingClientRect().width
+              if (width < 20) return
+              const scale = Math.min(1, width / (artboard.w + 104))
+              setFrameScale(view, artboard, scale)
+            })
+          })
+          block.append(grid)
+          overview.append(block)
+        })
+        return overview
+      }
+      function renderSingle(artboard) {
+        if (!artboard) return renderOverview()
+        const index = state.flat.findIndex((item) => item.id === artboard.id)
+        const previous = index > 0 ? state.flat[index - 1] : null
+        const following = index < state.flat.length - 1 ? state.flat[index + 1] : null
+        const root = el('div', 'single-view')
+        const toolbar = el('div', 'view-toolbar')
+        const crumbs = el('div', 'crumbs')
+        const back = el('button', 'crumb-back')
+        back.type = 'button'
+        back.setAttribute('aria-label', '返回整体预览（Esc）')
+        back.append(icon('arrowLeft'), document.createTextNode('整体预览'))
+        back.addEventListener('click', selectAll)
+        crumbs.append(back, el('span', 'crumb-sep', '/'), el('span', 'crumb-page', artboard.pageName), el('span', 'crumb-sep', '/'))
+        crumbs.append(el('span', 'crumb-current', artboard.name))
+        const actions = el('div', 'view-actions')
+        const nav = el('div', 'view-nav')
+        const prev = el('button', 'zoom-btn view-step'); prev.type = 'button'; prev.setAttribute('aria-label', '上一张画板'); prev.title = '上一张画板（←）'; prev.append(icon('arrowLeft')); prev.disabled = !previous
+        const count = el('span', 'view-count', pad(index + 1) + ' / ' + pad(state.flat.length))
+        const next = el('button', 'zoom-btn view-step'); next.type = 'button'; next.setAttribute('aria-label', '下一张画板'); next.title = '下一张画板（→）'; next.append(icon('arrowRight')); next.disabled = !following
+        if (previous) prev.addEventListener('click', () => selectArtboard(previous.id))
+        if (following) next.addEventListener('click', () => selectArtboard(following.id))
+        nav.append(prev, count, next)
+        const meta = el('span', 'view-meta', dimensions(artboard))
+        const zoom = el('div', 'zoom-group')
+        const minus = el('button', 'zoom-btn'); minus.type = 'button'; minus.setAttribute('aria-label', '缩小画板（-）'); minus.title = '缩小画板（-）'; minus.append(icon('minus'))
+        const label = el('span', 'zoom-label', '100%')
+        const plus = el('button', 'zoom-btn'); plus.type = 'button'; plus.setAttribute('aria-label', '放大画板（+）'); plus.title = '放大画板（+）'; plus.append(icon('plus'))
+        const fit = el('button', 'zoom-btn zoom-fit', '适合'); fit.type = 'button'; fit.setAttribute('aria-label', '适合窗口（0）'); fit.title = '适合窗口（0）'; fit.setAttribute('aria-pressed', 'true')
+        const actual = el('button', 'zoom-btn zoom-one', '1:1'); actual.type = 'button'; actual.setAttribute('aria-label', '实际大小 100%（1）'); actual.title = '实际大小 100%（1）'; actual.setAttribute('aria-pressed', 'false')
+        zoom.append(minus, label, plus, actual, fit)
+        const clean = el('a', 'clean-link')
+        clean.id = 'standaloneBoard'
+        clean.href = './board/' + encodeURIComponent(artboard.id)
+        clean.title = '打开只有这张画板的独立预览（在同一浏览器标签内）'
+        clean.append(document.createTextNode('独立画板'), icon('arrowUpRight'))
+        actions.append(nav, meta, zoom, clean)
+        toolbar.append(crumbs, actions)
+        const stage = el('div', 'single-stage')
+        const inner = el('div', 'single-inner')
+        const view = frameView(artboard)
+        inner.append(view)
+        stage.append(inner)
+        root.append(toolbar, stage)
+        const apply = (scale) => {
+          state.fitScale = scale
+          const activeScale = state.zoomMode === 'fit' ? state.fitScale : state.manualScale
+          setFrameScale(view, artboard, activeScale)
+          label.textContent = Math.round(activeScale * 100) + '%'
+          fit.setAttribute('aria-pressed', state.zoomMode === 'fit' ? 'true' : 'false')
+          actual.setAttribute('aria-pressed', state.zoomMode === 'manual' && Math.abs(state.manualScale - 1) < 0.0001 ? 'true' : 'false')
+        }
+        const recalcFit = () => {
+          const availableW = Math.max(180, stage.clientWidth - Math.min(108, stage.clientWidth * .16))
+          const availableH = Math.max(180, stage.clientHeight - 84)
+          state.fitScale = Math.max(.08, Math.min(1, availableW / (artboard.w + 104), availableH / (artboard.h + 128)))
+          if (state.zoomMode === 'fit') apply(state.fitScale)
+        }
+        observe(stage, recalcFit)
+        const setZoom = (next) => {
+          state.manualScale = Math.max(.08, Math.min(3.5, next))
+          state.zoomMode = 'manual'
+          apply(state.fitScale)
+        }
+        minus.addEventListener('click', () => setZoom((state.zoomMode === 'fit' ? state.fitScale : state.manualScale) / 1.18))
+        plus.addEventListener('click', () => setZoom((state.zoomMode === 'fit' ? state.fitScale : state.manualScale) * 1.18))
+        fit.addEventListener('click', () => { state.zoomMode = 'fit'; recalcFit(); apply(state.fitScale) })
+        actual.addEventListener('click', () => setZoom(1))
+        state.controls = {
+          zoomIn: () => setZoom((state.zoomMode === 'fit' ? state.fitScale : state.manualScale) * 1.18),
+          zoomOut: () => setZoom((state.zoomMode === 'fit' ? state.fitScale : state.manualScale) / 1.18),
+          fit: () => { state.zoomMode = 'fit'; recalcFit(); apply(state.fitScale) },
+          actual: () => setZoom(1),
+        }
+        requestAnimationFrame(() => {
+          recalcFit()
+          if (state.zoomMode !== 'fit') apply(state.fitScale)
+        })
+        return root
+      }
+
+      ui.allButton.addEventListener('click', selectAll)
+      ui.themeToggle.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+        document.documentElement.dataset.theme = next
+        try { localStorage.setItem('syskuku-preview-theme', next) } catch (_) { /* storage unavailable */ }
+      })
+      ui.navSearch.addEventListener('input', () => {
+        state.query = ui.navSearch.value
+        renderNav()
+      })
+      ui.navClear.addEventListener('click', () => {
+        ui.navSearch.value = ''
+        state.query = ''
+        renderNav()
+        ui.navSearch.focus()
+      })
+      ui.copyLink.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(location.href)
+          showToast(state.current === 'all' ? '已复制整体预览链接' : '已复制当前画板链接')
+        } catch (_) {
+          showToast('复制失败，请直接复制地址栏链接')
+        }
+      })
+      window.addEventListener('hashchange', updateRouteFromHash)
+      document.addEventListener('keydown', (event) => {
+        const target = event.target
+        const editing = target && target.closest && target.closest('input,textarea,select,[contenteditable="true"]')
+        if (editing) {
+          if (event.key === 'Escape' && target === ui.navSearch) {
+            event.preventDefault()
+            if (state.query) clearSearch()
+            else ui.navSearch.blur()
+          }
+          return
+        }
+        if (event.ctrlKey || event.metaKey || event.altKey) return
+        if (event.key === '/') { event.preventDefault(); ui.navSearch.focus(); ui.navSearch.select(); return }
+        if (event.key === 'Escape') {
+          if (state.query) { event.preventDefault(); clearSearch(); return }
+          if (state.current !== 'all') { event.preventDefault(); selectAll() }
+          return
+        }
+        if (state.current === 'all') return
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          const at = state.flat.findIndex((item) => item.id === state.current)
+          const next = state.flat[at + (event.key === 'ArrowRight' ? 1 : -1)]
+          if (next) { event.preventDefault(); selectArtboard(next.id) }
+          return
+        }
+        if (!state.controls) return
+        if (event.key === '+' || event.key === '=') { event.preventDefault(); state.controls.zoomIn() }
+        else if (event.key === '-') { event.preventDefault(); state.controls.zoomOut() }
+        else if (event.key === '0') { event.preventDefault(); state.controls.fit() }
+        else if (event.key === '1') { event.preventDefault(); state.controls.actual() }
+      })
+
+      source = new EventSource('./events')
+      source.addEventListener('snapshot', (event) => {
+        try { applySnapshot(JSON.parse(event.data)) } catch (_) { /* ignore malformed update */ }
+      })
+      source.onopen = () => setLive('live', '实时同步中')
+      source.onerror = () => setLive('error', '连接中断，正在重连…')
+
+      fetch('./state', { cache: 'no-store' }).then((response) => response.json()).then((data) => {
+        if (data && data.snapshot) applySnapshot(data.snapshot)
+        if (source.readyState !== 1) setLive('connecting', '连接中…')
+      }).catch(() => { setLive('connecting', '连接中…') })
+      pollTimer = setInterval(() => {
+        if (source.readyState === 1) return
+        fetch('./state', { cache: 'no-store' }).then((response) => response.json()).then((data) => {
+          if (data && data.snapshot) applySnapshot(data.snapshot)
+        }).catch(() => {})
+      }, 2500)
+      window.addEventListener('pagehide', () => clearInterval(pollTimer))
+    })()
+  </script>
+</body>
+</html>
