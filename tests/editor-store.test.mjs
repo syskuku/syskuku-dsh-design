@@ -493,3 +493,174 @@ test('live preview starts a local service and publishes document changes', async
     globalThis.fetch = previousFetch
   }
 })
+
+test('dynamic mode is opt-in and playFrame runs its HTML as a standalone live browser view', async () => {
+  const store = makeStore()
+  store.locale = 'zh'
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const previousFetch = globalThis.fetch
+  const requests = []
+  let opened = null
+  try {
+    assert.equal(store.state.screenMode, 'general')
+    store.addFrame('mobile')
+    await pause(35)
+    const plain = store.state.doc.nodes.at(-1)
+    assert.equal(plain.type, 'frame')
+    assert.equal('mode' in plain, false)
+    assert.equal('html' in plain, false)
+    assert.equal(plain.autoHeight, true)
+    assert.equal(plain.minHeight, 844)
+
+    store.patch({ screenMode: 'html' })
+    store.addFrame('tablet')
+    await pause(35)
+    const frame = store.state.doc.nodes.at(-1)
+    assert.equal(frame.mode, 'html')
+    assert.equal(frame.w, 768)
+    assert.equal(frame.h, 1024)
+    assert.equal(frame.autoHeight, false)
+    assert.equal(frame.minHeight, 0)
+    assert.deepEqual(frame.children, [])
+    assert.match(frame.html, /^<!doctype html>/)
+
+    const snapshot = store.buildPreviewSnapshot()
+    assert.equal(snapshot.pages[0].artboards.at(-1).html, frame.html)
+
+    globalThis.fetch = async (url, init) => {
+      const request = { url, method: init.method, body: JSON.parse(init.body) }
+      requests.push(request)
+      if (url.endsWith('/preview/start')) {
+        return { ok: true, text: async () => JSON.stringify({ ok: true, url: 'http://127.0.0.1:4321/preview/token/' }) }
+      }
+      return { ok: true, text: async () => '{"ok":true}' }
+    }
+    store.openPreview = (value) => { opened = value; return true }
+
+    await store.playFrame(frame.id)
+    assert.equal(opened, 'http://127.0.0.1:4321/preview/token/board/' + encodeURIComponent(frame.id))
+    assert.equal(requests[0].url, '/dsh-designer/preview/start')
+    assert.equal(requests[0].body.snapshot.pages.length, 1)
+    assert.equal(requests[0].body.snapshot.pages[0].artboards.length, 1)
+    assert.equal(requests[0].body.snapshot.pages[0].artboards[0].html, frame.html)
+
+    const next = JSON.parse(JSON.stringify(store.state.doc))
+    const target = next.nodes.find((node) => node.id === frame.id)
+    const updatedHtml = '<!doctype html><html><body><button onclick="this.textContent=\'已点击\'">点我</button></body></html>'
+    target.html = updatedHtml
+    store.patch({ doc: next })
+    await store.pushPreview()
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].url, '/dsh-designer/preview/publish')
+    assert.equal(requests[1].body.snapshot.pages[0].artboards.length, 1)
+    assert.equal(requests[1].body.snapshot.pages[0].artboards[0].id, frame.id)
+    assert.equal(requests[1].body.snapshot.pages[0].artboards[0].html, updatedHtml)
+  } finally {
+    store.dispose()
+    globalThis.fetch = previousFetch
+  }
+})
+
+test('exportHtml downloads the original interactive HTML for a single dynamic frame', async () => {
+  const base = makeDoc()
+  const html = '<!doctype html><html><body><button id="go">点我</button><script>document.getElementById("go").onclick=()=>document.title="done"</script></body></html>'
+  const dynamic = {
+    ...base.nodes[0], id: 'dynamic-frame', name: '动态页', mode: 'html', html,
+    children: [], autoHeight: false, minHeight: 0,
+  }
+  const doc = { ...base, nodes: [dynamic], pages: [{ ...base.pages[0], nodes: [dynamic] }] }
+  const store = makeStore(doc)
+  const oldDocument = globalThis.document
+  const oldCreate = globalThis.URL.createObjectURL
+  const oldRevoke = globalThis.URL.revokeObjectURL
+  let blob = null
+  let anchor = null
+  globalThis.document = {
+    createElement() {
+      anchor = { href: '', download: '', style: {}, click() {}, remove() {} }
+      return anchor
+    },
+    body: { appendChild() {} },
+  }
+  globalThis.URL.createObjectURL = (value) => { blob = value; return 'blob:dynamic-test' }
+  globalThis.URL.revokeObjectURL = () => {}
+  try {
+    store.exportHtml()
+    assert.ok(blob instanceof Blob)
+    assert.match(anchor.download, /\.html$/)
+    assert.equal(await blob.text(), html)
+  } finally {
+    store.dispose()
+    globalThis.document = oldDocument
+    globalThis.URL.createObjectURL = oldCreate
+    globalThis.URL.revokeObjectURL = oldRevoke
+  }
+})
+
+test('dynamic mode renders a static HTML iframe, a play button and a create-mode switch', () => {
+  const fakeReact = {
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: { ...(props || {}), children: children.flat(Infinity).filter((item) => item !== null && item !== undefined && item !== false) },
+      }
+    },
+  }
+  const ui = captured.factory((name) => (name === 'react' ? fakeReact : {})).__test
+  const html = '<!doctype html><html><body><button id="go">点我</button><script>document.title="live"</script></body></html>'
+  const frame = {
+    id: 'dynamic-1', type: 'frame', name: '动态页', x: 0, y: 0, w: 390, h: 844,
+    visible: true, locked: false, opacity: 1, rotation: 0, children: [], mode: 'html', html,
+  }
+  const nodes = []
+  const collect = (node) => {
+    if (!node || typeof node !== 'object') return
+    nodes.push(node)
+    if (Array.isArray(node.props && node.props.children)) node.props.children.forEach(collect)
+  }
+
+  const tree = ui.NodeView({
+    store: { beginNodeDrag() {}, startTextEdit() {} },
+    state: { zoom: 1, tool: 'select' },
+    node: frame,
+    absMap: { [frame.id]: { x: 0, y: 0, w: 390, h: 844 } },
+  })
+  collect(tree)
+  const iframe = nodes.find((node) => node.type === 'iframe')
+  assert.ok(iframe, 'dynamic frame renders an iframe')
+  assert.equal(iframe.props.srcDoc, html)
+  assert.equal(iframe.props.sandbox, 'allow-scripts')
+  assert.equal(iframe.props.style.pointerEvents, 'none')
+  assert.equal(nodes.some((node) => node.props && node.props.style && node.props.style.position === 'absolute' && node.props.style.left === undefined), true)
+  assert.match(JSON.stringify(tree), /动态页 · HTML/)
+
+  const patches = []
+  const store = {
+    addFrame() {},
+    patch(value) { patches.push(value) },
+    playFrame(id) { this.played = id },
+  }
+  const emptyTree = ui.EmptyState({ store, state: { screenMode: 'general' }, t: (key) => key })
+  const emptyCard = emptyTree.props.children[0]
+  const sequence = emptyCard.props.children
+  const presetsAt = sequence.findIndex((node) => node && node.props && node.props.className === 'dsh-ds-presets')
+  const switchAt = sequence.findIndex((node) => node && node.type === ui.ScreenModeSwitch)
+  assert.ok(presetsAt >= 0)
+  assert.equal(switchAt, presetsAt + 1, 'mode switch sits below the artboard size choices')
+  assert.ok((source.match(/h\(ScreenModeSwitch, \{ store, state: state, t \}\)/g) || []).length + (source.match(/h\(ScreenModeSwitch, \{ store, state, t \}\)/g) || []).length >= 2)
+
+  nodes.length = 0
+  const menu = ui.FrameExportMenu({
+    store, state: { zoom: 1, frameExportId: null }, frame, abs: { x: 0, y: 0, w: 390, h: 844 }, t: (key) => key,
+  })
+  collect(menu)
+  const actions = nodes.find((node) => node.props && node.props.className === 'dsh-ds-frame-actions')
+  assert.ok(actions)
+  const buttons = actions.props.children.filter((node) => node.type === 'button')
+  assert.deepEqual(buttons.map((node) => node.props.className), ['dsh-ds-frame-play-btn', 'dsh-ds-frame-export-btn'])
+  let stopped = 0
+  buttons[0].props.onClick({ stopPropagation() { stopped += 1 } })
+  assert.equal(stopped, 1)
+  assert.equal(store.played, frame.id)
+  assert.deepEqual(patches, [{ frameExportId: null }])
+})

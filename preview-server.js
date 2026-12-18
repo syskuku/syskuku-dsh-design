@@ -140,7 +140,10 @@ export function createPreviewHub() {
         return
       }
       const html = standaloneHtml(artboard, channel.snapshot, url.searchParams.get('back') === '1')
-      send(res, 200, 'text/html; charset=utf-8', html, { 'x-frame-options': 'SAMEORIGIN' })
+      // DSH Web embeds sidebar browser tabs in a sandboxed iframe on the app's
+      // own origin. Do not add X-Frame-Options here: unlike the top-level tab,
+      // a different loopback port is not the same origin and would be blocked.
+      send(res, 200, 'text/html; charset=utf-8', html)
       return
     }
     send(res, 404, 'text/plain; charset=utf-8', 'Not found')

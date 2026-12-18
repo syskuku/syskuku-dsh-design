@@ -15,12 +15,35 @@ const require = createRequire(import.meta.url)
 /** Version of the installed plugin, used as the document's writer version. */
 export const APP_VERSION = require('./package.json').version
 /** Oldest plugin release that can safely read documents written by this release. */
-export const MIN_READER_VERSION = '0.2.3'
-export const SCHEMA_VERSION = 3
+export const MIN_READER_VERSION = '0.2.5'
+export const SCHEMA_VERSION = 4
 export const NODE_TYPES = new Set(['frame', 'group', 'rect', 'ellipse', 'text', 'image', 'path'])
 export const MAX_NODES = 5000
 
 const DEFAULT_CANVAS = '#eef0f3'
+const DYNAMIC_STARTER_HTML = [
+  '<!doctype html>',
+  '<html lang="zh-CN">',
+  '<head>',
+  '  <meta charset="utf-8">',
+  '  <meta name="viewport" content="width=device-width, initial-scale=1">',
+  '  <title>动态画板</title>',
+  '  <style>',
+  '    html, body { height: 100%; margin: 0; }',
+  '    body { display: grid; place-items: center; background: #fff9f3; color: #3b2a20;',
+  '      font: 14px/1.7 system-ui, -apple-system, "Segoe UI", sans-serif; }',
+  '    main { max-width: 280px; padding: 24px; text-align: center; }',
+  '    b { display: inline-block; margin-bottom: 10px; padding: 3px 10px; border-radius: 999px;',
+  '      background: #ffe8d6; color: #c2410c; font: 700 11px/1.4 ui-monospace, monospace; }',
+  '    h1 { margin: 0 0 6px; font-size: 22px; }',
+  '    p { margin: 0; color: #80685b; }',
+  '  </style>',
+  '</head>',
+  '<body>',
+  '  <main><b>HTML</b><h1>动态模式</h1><p>选中这张画板，让 AI 为你生成 HTML 界面。</p></main>',
+  '</body>',
+  '</html>',
+].join('\n')
 
 /** A design document could not be read or accepted. */
 export class DesignerError extends Error {
@@ -77,7 +100,7 @@ export function createEmptyDoc(title = '未命名设计') {
 }
 
 /** Build one document with a starter frame for a device preset. */
-export function createPresetDoc(preset, title) {
+export function createPresetDoc(preset, title, mode = 'general') {
   const sizes = {
     desktop: [1440, 900, '桌面 1'],
     mobile: [390, 844, '手机 1'],
@@ -86,6 +109,7 @@ export function createPresetDoc(preset, title) {
   }
   const found = sizes[preset] ?? sizes.desktop
   const [w, h, name] = found
+  const dynamic = mode === 'html' || mode === 'dynamic'
   return normalizeDoc({
     schema: SCHEMA_VERSION,
     version: 1,
@@ -102,8 +126,9 @@ export function createPresetDoc(preset, title) {
       fill: '#ffffff',
       radius: 16,
       clip: true,
-      autoHeight: preset === 'mobile',
-      minHeight: preset === 'mobile' ? h : 0,
+      autoHeight: !dynamic && preset === 'mobile',
+      minHeight: !dynamic && preset === 'mobile' ? h : 0,
+      ...(dynamic ? { mode: 'html', html: DYNAMIC_STARTER_HTML } : {}),
       visible: true,
       locked: false,
       opacity: 1,
@@ -234,13 +259,21 @@ function normalizeNode(raw, index, seen) {
     node.clip = raw.clip !== false
     normalizeShadow(node, raw, 'frame')
     node.fillImage = normalizeFillImage(raw.fillImage)
-    node.autoHeight = raw.autoHeight === true
-    node.minHeight = num(raw.minHeight, 0, 0, 20000)
-    const children = Array.isArray(raw.children) ? raw.children : []
-    node.children = children.slice(0, MAX_NODES).map((child, i) => normalizeNode(child, i, seen))
-    if (node.autoHeight) {
-      const bottom = node.children.reduce((max, child) => Math.max(max, child.y + child.h), 0)
-      node.h = Math.max(1, Math.round(Math.max(node.minHeight, bottom)))
+    if (raw.mode === 'html' || raw.mode === 'dynamic') {
+      node.mode = 'html'
+      node.html = typeof raw.html === 'string' ? raw.html.slice(0, 8_000_000) : ''
+      node.children = []
+      node.autoHeight = false
+      node.minHeight = 0
+    } else {
+      node.autoHeight = raw.autoHeight === true
+      node.minHeight = num(raw.minHeight, 0, 0, 20000)
+      const children = Array.isArray(raw.children) ? raw.children : []
+      node.children = children.slice(0, MAX_NODES).map((child, i) => normalizeNode(child, i, seen))
+      if (node.autoHeight) {
+        const bottom = node.children.reduce((max, child) => Math.max(max, child.y + child.h), 0)
+        node.h = Math.max(1, Math.round(Math.max(node.minHeight, bottom)))
+      }
     }
   } else if (type === 'group') {
     const children = Array.isArray(raw.children) ? raw.children : []
@@ -457,6 +490,7 @@ export function summarizeDoc(doc) {
       w: node.w,
       h: node.h,
       children: node.type === 'frame' || node.type === 'group' ? node.children.length : 0,
+      ...(node.type === 'frame' && node.mode === 'html' ? { mode: 'html', htmlLength: String(node.html || '').length } : {}),
     })),
     counts,
   }
@@ -468,7 +502,7 @@ export function addNode(doc, rawNode, parentId, index) {
   if (parentId) {
     const found = findNode(doc.nodes, parentId)
     if (found === undefined) throw new DesignerError('not-found', `no node "${parentId}"`)
-    if (found.node.type !== 'frame') throw new DesignerError('invalid-parent', `node "${parentId}" is not a frame`)
+    if (found.node.type !== 'frame' || found.node.mode === 'html') throw new DesignerError('invalid-parent', `node "${parentId}" is not an editable general frame`)
     const at = Number.isInteger(index) ? Math.max(0, Math.min(found.node.children.length, index)) : found.node.children.length
     found.node.children.splice(at, 0, node)
   } else {
@@ -486,7 +520,7 @@ export function updateNode(doc, id, patch) {
     throw new DesignerError('invalid-patch', 'patch must be an object')
   }
   const node = found.node
-  const allowed = [...COMMON_FIELDS, 'fill', 'fillImage', 'radius', 'stroke', 'strokeWidth', 'shadow', 'shadowX', 'shadowY', 'shadowBlur', 'shadowSpread', 'shadowColor', 'shadowOpacity', 'clip', 'autoHeight', 'minHeight', 'points', 'closed', 'text', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color', 'align', 'valign', 'src', 'fit']
+  const allowed = [...COMMON_FIELDS, 'fill', 'fillImage', 'radius', 'stroke', 'strokeWidth', 'shadow', 'shadowX', 'shadowY', 'shadowBlur', 'shadowSpread', 'shadowColor', 'shadowOpacity', 'clip', 'autoHeight', 'minHeight', 'points', 'closed', 'text', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color', 'align', 'valign', 'src', 'fit', 'mode', 'html']
   for (const key of allowed) {
     if (!(key in patch)) continue
     if (key === 'id' || key === 'type') continue

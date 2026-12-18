@@ -159,15 +159,15 @@ test('design file round-trips and rejects unrelated JSON', () => {
   const parsed = JSON.parse(text)
   assert.equal(parsed.format, 'dsh-design')
   assert.equal(parsed.doc.title, '测试 <设计>')
-  assert.equal(parsed.appVersion, '0.2.4')
+  assert.equal(parsed.appVersion, '0.2.5')
   assert.equal(parsed.documentSchema, 1)
-  assert.equal(parsed.minReaderVersion, '0.2.3')
+  assert.equal(parsed.minReaderVersion, '0.2.5')
   const decoded = decodeDesignFile(text)
   assert.equal(decoded.nodes[0].children[1].fontFamily, '"Noto Sans SC", sans-serif')
   assert.throws(() => decodeDesignFile('{"hello":true}'))
   const future = JSON.parse(text)
-  future.doc.schema = 4
-  future.documentSchema = 4
+  future.doc.schema = 5
+  future.documentSchema = 5
   assert.throws(
     () => decodeDesignFile(JSON.stringify(future)),
     (error) => Boolean(error) && error.code === 'update-required',
@@ -202,8 +202,8 @@ test('.syskukudesign is a store-only zip with split assets and restores them on 
   const manifest = JSON.parse(new TextDecoder().decode(entries.get('syskukudesign.json')))
   assert.equal(manifest.format, 'syskukudesign')
   assert.equal(manifest.compression, 'store')
-  assert.equal(manifest.appVersion, '0.2.4')
-  assert.equal(manifest.minReaderVersion, '0.2.3')
+  assert.equal(manifest.appVersion, '0.2.5')
+  assert.equal(manifest.minReaderVersion, '0.2.5')
   assert.equal(typeof manifest.documentSchema, 'number')
   assert.equal(manifest.includesFonts, false)
   assert.equal(manifest.assets.length, 1)
@@ -217,7 +217,7 @@ test('.syskukudesign is a store-only zip with split assets and restores them on 
 
 test('.syskukudesign rejects an archive that needs a newer plugin', async () => {
   const newer = JSON.parse(JSON.stringify(doc))
-  newer.schema = 4
+  newer.schema = 5
   newer.appVersion = '9.0.0'
   newer.minReaderVersion = '9.0.0'
   const blob = await buildSyskukuDesignArchive(newer, { includeFonts: false })
@@ -226,6 +226,22 @@ test('.syskukudesign rejects an archive that needs a newer plugin', async () => 
     () => unpackSyskukuDesignArchive(bytes),
     (error) => Boolean(error) && error.code === 'update-required',
   )
+})
+
+test('static full-document HTML embeds a dynamic frame as a sandboxed iframe', () => {
+  const dynamic = JSON.parse(JSON.stringify(doc))
+  dynamic.nodes = [{
+    ...dynamic.nodes[0],
+    name: '动态首页',
+    mode: 'html',
+    html: '<!doctype html><html><body><button id="go">点我</button><script>document.title="live"</script></body></html>',
+    children: [],
+  }]
+  const html = docToHtml(dynamic)
+  assert.match(html, /<iframe sandbox="allow-scripts" title="动态首页"/)
+  assert.match(html, /srcdoc="[^"]*&lt;!doctype html&gt;.*&lt;button id=&quot;go&quot;&gt;点我&lt;\/button&gt;/)
+  assert.match(html, /\&lt;script&gt;document\.title=&quot;live&quot;&lt;\/script&gt;/)
+  assert.match(html, /pointer-events:none/)
 })
 
 test('.syskukudesign can embed current fonts when requested', async () => {

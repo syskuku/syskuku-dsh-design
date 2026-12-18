@@ -382,3 +382,48 @@ test('update metadata points at the renamed repository and one install command',
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('designer preset can create and update a dynamic HTML frame', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-design-host-html-'))
+  const cwd = path.join(root, 'workspace')
+  const context = makeContext(cwd)
+  try {
+    const { ctx, captured } = context
+    apply(ctx, { dataDir: root })
+    const tool = captured.tools[0]
+    assert.deepEqual(tool.parameters.properties.mode.enum, ['general', 'html'])
+    const exec = { agent: { session: { cwd } } }
+
+    const created = await tool.execute({ action: 'preset', preset: 'tablet', title: '动态首页', mode: 'html' }, exec)
+    assert.equal(created.node.type, 'frame')
+    assert.equal(created.node.mode, 'html')
+    assert.equal(created.node.autoHeight, false)
+    assert.deepEqual(created.node.children, [])
+    assert.match(created.node.html, /^<!doctype html>/)
+    assert.equal(created.summary.frames[0].mode, 'html')
+    assert.ok(created.summary.frames[0].htmlLength > 0)
+
+    const html = '<!doctype html><html><body><button id="a">Go</button><script>document.title="运行中"</script></body></html>'
+    const updated = await tool.execute({
+      action: 'update', id: created.node.id, patchJson: JSON.stringify({ html }),
+    }, exec)
+    assert.equal(updated.node.html, html)
+    assert.equal(updated.node.mode, 'html')
+
+    const added = await tool.execute({
+      action: 'add',
+      nodeJson: JSON.stringify({
+        type: 'frame', name: 'HTML exact', x: 100, y: 0, w: 320, h: 480,
+        mode: 'html', html: '<main>Hi</main>',
+      }),
+    }, exec)
+    assert.equal(added.node.mode, 'html')
+    assert.equal(added.node.html, '<main>Hi</main>')
+    assert.equal(added.node.w, 320)
+    assert.equal(added.node.h, 480)
+    assert.equal(added.summary.frames.filter((frame) => frame.mode === 'html').length, 2)
+  } finally {
+    await context.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})

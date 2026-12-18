@@ -161,7 +161,7 @@ function selectionText(doc, ids) {
 function askText(doc, cwd, selected, prompt, mode) {
   const summary = summarizeDoc(doc)
   const activePage = (doc.pages || []).find((page) => page.id === doc.activePageId)
-  const frames = summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}`).join('、') || '无'
+  const frames = summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}${frame.mode === 'html' ? ' [动态 HTML]' : ''}`).join('、') || '无'
   const picked = selected.map((node) => `选中：${nodeLine(node)}\n${JSON.stringify(node, null, 2).slice(0, 8000)}`).join('\n\n')
   const brief = doc.brief && typeof doc.brief.text === 'string' ? doc.brief.text.trim().slice(0, 2000) : ''
   const designSystem = typeof doc.designSystem === 'string' ? doc.designSystem.trim() : ''
@@ -197,7 +197,7 @@ function toolText(value) {
     lines.push(
       `设计稿：${summary.title}（v${value.version}）`,
       `页面：${(summary.pages || []).map((page) => `${page.name}（${page.nodes} 个图层）`).join('、') || '无'}`,
-      `画板：${summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}`).join('、') || '无'}`,
+      `画板：${summary.frames.map((frame) => `${frame.name} ${frame.w}×${frame.h}${frame.mode === 'html' ? ' [动态 HTML]' : ''}`).join('、') || '无'}`,
       `图层：${summary.counts.total}（画板 ${summary.counts.frame}，矩形 ${summary.counts.rect}，椭圆 ${summary.counts.ellipse}，文本 ${summary.counts.text}，图片 ${summary.counts.image}）`,
     )
   }
@@ -246,7 +246,7 @@ function toolResult(store, cwd, action, args, exec) {
     if (action === 'set' || action === 'preset' || action === 'clear') {
       const result = await store.mutate(cwd, (draft) => {
         if (action === 'preset') {
-          const presetDoc = createPresetDoc(typeof args.preset === 'string' ? args.preset : 'desktop')
+          const presetDoc = createPresetDoc(typeof args.preset === 'string' ? args.preset : 'desktop', undefined, args.mode === 'html' ? 'html' : 'general')
           const frame = presetDoc.nodes[0]
           const maxRight = draft.nodes.reduce((max, node) => Math.max(max, node.x + node.w), 0)
           frame.x = draft.nodes.length ? Math.round(maxRight + 80) : 0
@@ -564,7 +564,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.tools.register({
     name: 'designer',
     description:
-      'Read or edit the UI design open in DSH\'s right-sidebar Syskuku Designer for DSH. Use it when the user asks to change the design, add/remove elements, or asks about what is on the canvas. Always inspect with summary or get before a large edit. Coordinates are in the frame\'s local space; top-level shapes use the canvas space. Node fields: every node has x,y,w,h,rotation,opacity,visible,locked,name; frame has fill,radius,clip,shadow,autoHeight,minHeight,children; rect has fill,radius,stroke,strokeWidth,shadow; ellipse has fill,stroke,strokeWidth; text has text,fontFamily,fontSize,fontWeight,lineHeight,color,align,valign; image has src,fit,radius. Always copy existing radius/fill/font values when updating other fields, and set radius explicitly (e.g. patchJson {"radius":12}) to change corners. designSystem stores design.md; follow the document\'s design.md design tokens when editing. Updates are saved immediately and appear in the sidebar. To give the user ready-to-use Flutter/Dart code, call action="flutter" with no id to get every visible artboard as a Flutter project (lib/main.dart, lib/artboards/*.dart, widgets, pubspec.yaml, images); pass id of one frame from summary to get just that artboard and keep the answer short. The flutter action is read-only and returns complete file contents so you can save or adapt them. Object arguments are JSON-encoded strings.',
+      'Read or edit the UI design open in DSH\'s right-sidebar Syskuku Designer for DSH. Use it when the user asks to change the design, add/remove elements, or asks about what is on the canvas. Always inspect with summary or get before a large edit. Coordinates are in the frame\'s local space; top-level shapes use the canvas space. Node fields: every node has x,y,w,h,rotation,opacity,visible,locked,name; frame has fill,radius,clip,shadow,autoHeight,minHeight,children; a dynamic HTML frame has mode:"html" and html:"<!doctype html>..." instead of child layers. To create one use add/preset with mode:"html", or set mode:"html" and html on a frame; to edit one call get with its id, then update with patchJson such as {"html":"<!doctype html>..."} or {"mode":"html","html":"..."}. HTML frames are rendered as a page in the sidebar and can be previewed in a browser; do not add child shapes to them. rect has fill,radius,stroke,strokeWidth,shadow; ellipse has fill,stroke,strokeWidth; text has text,fontFamily,fontSize,fontWeight,lineHeight,color,align,valign; image has src,fit,radius. Always copy existing radius/fill/font values when updating other fields, and set radius explicitly (e.g. patchJson {"radius":12}) to change corners. designSystem stores design.md; follow the document\'s design.md design tokens when editing. Updates are saved immediately and appear in the sidebar. To give the user ready-to-use Flutter/Dart code, call action="flutter" with no id to get every visible artboard as a Flutter project (lib/main.dart, lib/artboards/*.dart, widgets, pubspec.yaml, images); pass id of one frame from summary to get just that artboard and keep the answer short. The flutter action is read-only and returns complete file contents so you can save or adapt them. Object arguments are JSON-encoded strings.',
     // `ctx.tools.register` consumes a finished JSON Schema (it does not compile
     // the authoring DSL that `defineTool` accepts). Keep this exact shape; object
     // payloads travel as JSON strings so every provider sees a plain scalar schema.
@@ -574,15 +574,16 @@ export function apply(ctx, config = {}) {
         action: {
           type: 'string',
           enum: ['summary', 'get', 'add', 'update', 'remove', 'duplicate', 'reorder', 'set', 'preset', 'clear', 'designSystem', 'flutter'],
-          description: 'summary/get read; add/update/remove/duplicate/reorder change one node; set replaces the whole document; preset adds a device frame to the canvas; clear empties it; designSystem saves the generated design.md; flutter reads the current design as ready-to-use Flutter project code (optional id = one artboard frame).',
+          description: 'summary/get read; add/update/remove/duplicate/reorder change one node; set replaces the whole document; preset adds a device frame to the canvas (mode:"html" makes a dynamic HTML frame); clear empties it; designSystem saves the generated design.md; flutter reads the current design as ready-to-use Flutter project code (optional id = one artboard frame).',
         },
         id: { type: 'string', description: 'Target node id for get/update/remove/duplicate/reorder, or the artboard frame id for flutter. Omit id on flutter to get every visible artboard.' },
         parentId: { type: 'string', description: 'Frame id for add. Omit to add at the canvas root.' },
         index: { type: 'number', description: 'Insertion or reorder index.' },
-        nodeJson: { type: 'string', description: 'JSON-encoded node object for add. type is frame|rect|ellipse|text|image; x/y/w/h plus type-specific fields such as radius, fill, stroke, text, fontFamily, fontSize, fontWeight, lineHeight, color, src, fit.' },
+        nodeJson: { type: 'string', description: 'JSON-encoded node object for add. type is frame|group|rect|ellipse|text|image|path; x/y/w/h plus type-specific fields such as radius, fill, stroke, text, fontFamily, fontSize, fontWeight, lineHeight, color, src, fit. A dynamic frame sets mode:"html" and html:"<!doctype html>...".' },
         patchJson: { type: 'string', description: 'JSON-encoded fields for update, e.g. {"fill":"#ff7429","x":40,"radius":12}. radius is the corner radius in px (rect 0-400, frame 0-400).' },
         docJson: { type: 'string', description: 'JSON-encoded complete document for set: {"title":"…","canvas":{…},"nodes":[…]}.' },
         preset: { type: 'string', enum: ['desktop', 'mobile', 'tablet', 'square'], description: 'Device preset for preset.' },
+        mode: { type: 'string', enum: ['general', 'html'], description: 'Optional frame mode for preset: html creates a dynamic HTML frame; default general.' },
         title: { type: 'string', description: 'Document title for set/preset/clear.' },
         markdown: { type: 'string', description: 'Complete design.md Markdown for designSystem.' },
       },

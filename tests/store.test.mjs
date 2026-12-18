@@ -242,3 +242,42 @@ test('reading a newer on-disk document keeps its update-required code', async ()
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('dynamic HTML frames keep interactive HTML as fixed-size leaf frames', () => {
+  const doc = createPresetDoc('mobile', '动态演示', 'html')
+  const frame = doc.nodes[0]
+  assert.equal(frame.mode, 'html')
+  assert.equal(frame.autoHeight, false)
+  assert.equal(frame.minHeight, 0)
+  assert.deepEqual(frame.children, [])
+  assert.match(frame.html, /^<!doctype html>/)
+
+  const plain = createPresetDoc('mobile')
+  assert.equal('mode' in plain.nodes[0], false)
+  assert.equal('html' in plain.nodes[0], false)
+
+  updateNode(doc, frame.id, { html: '<h1>Dynamic</h1><button>Click</button><script>window.ok=true</script>' })
+  assert.equal(frame.html, '<h1>Dynamic</h1><button>Click</button><script>window.ok=true</script>')
+  assert.equal(frame.mode, 'html')
+
+  const raw = normalizeDoc({
+    schema: SCHEMA_VERSION,
+    title: '动态清洗',
+    nodes: [{
+      id: 'dynamic-1', type: 'frame', name: '动态', x: 0, y: 0, w: 360, h: 640,
+      mode: 'html', html: '<p>Hello</p>', autoHeight: true, minHeight: 900,
+      children: [{ id: 'nested', type: 'rect', name: 'Should disappear', x: 0, y: 0, w: 20, h: 20 }],
+    }],
+  })
+  assert.deepEqual(raw.nodes[0].children, [])
+  assert.equal(raw.nodes[0].autoHeight, false)
+  assert.equal(raw.nodes[0].minHeight, 0)
+  assert.equal(raw.nodes[0].html, '<p>Hello</p>')
+  assert.ok(summarizeDoc(raw).frames[0].htmlLength > 0)
+  assert.equal(summarizeDoc(raw).frames[0].mode, 'html')
+
+  assert.throws(
+    () => addNode(raw, { type: 'rect', name: 'Into HTML' }, 'dynamic-1'),
+    (error) => error.code === 'invalid-parent',
+  )
+})
