@@ -165,6 +165,9 @@ function askText(doc, cwd, selected, prompt, mode) {
   const picked = selected.map((node) => `选中：${nodeLine(node)}\n${JSON.stringify(node, null, 2).slice(0, 8000)}`).join('\n\n')
   const brief = doc.brief && typeof doc.brief.text === 'string' ? doc.brief.text.trim().slice(0, 2000) : ''
   const designSystem = typeof doc.designSystem === 'string' ? doc.designSystem.trim() : ''
+  const dynamicNote = summary.frames.some((frame) => frame.mode === 'html') || selected.some((node) => node.type === 'frame' && node.mode === 'html')
+    ? ['动态 HTML 画板：整页内容是 HTML，可交互。请用 designer 工具 get 读取目标画板完整 html，再用 update 的 patchJson 更新 html；不要给动态画板添加普通子图层。']
+    : []
   return [
     '【Syskuku Designer for DSH】我在右侧的「Syskuku Designer for DSH」里向你提问。',
     `工作区：${cwd}`,
@@ -173,6 +176,7 @@ function askText(doc, cwd, selected, prompt, mode) {
     picked || '当前没有选中图层。',
     ...(brief ? ['设计要求（节选）：', brief, ''] : []),
     ...(designSystem ? ['请遵守 design.md 的要求。', ''] : []),
+    ...dynamicNote,
     '',
     '我的问题/要求：',
     prompt,

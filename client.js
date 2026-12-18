@@ -716,8 +716,22 @@ window.__ModuleLoader__.load({
       return absoluteMap(nodes)[id]
     }
 
+    function isHtmlFrame(node) {
+      return Boolean(node) && node.type === 'frame' && node.mode === 'html'
+    }
+
+    function isHtmlOnlyContext(state) {
+      if (!state) return false
+      if (state.screenMode === 'html') return true
+      if (Array.isArray(state.selection) && state.selection.length === 1 && state.doc) {
+        const found = findNode(state.doc.nodes, state.selection[0])
+        if (found && isHtmlFrame(found.node)) return true
+      }
+      return false
+    }
+
     function isContainer(node) {
-      return Boolean(node) && (node.type === 'group' || (node.type === 'frame' && node.mode !== 'html'))
+      return Boolean(node) && (node.type === 'group' || (node.type === 'frame' && !isHtmlFrame(node)))
     }
 
     /** Remove every id anywhere in the tree (frames and groups both recurse). */
@@ -1218,7 +1232,7 @@ window.__ModuleLoader__.load({
           // Children are absolute-positioned inside this node's div, so their coordinates
           // are local to the parent — no canvas padding / bbox origin may leak in.
           inner = node.mode === 'html'
-            ? `<iframe sandbox="allow-scripts" title="${escapeHtml(node.name || 'HTML')}" srcdoc="${escapeHtml(node.html || '')}" style="display:block;width:100%;height:100%;border:0;background:#fff;pointer-events:none;"></iframe>`
+            ? `<iframe sandbox="allow-scripts" title="${escapeHtml(node.name || 'HTML')}" srcdoc="${escapeHtml(node.html || '')}" style="display:block;width:100%;height:100%;border:0;background:#fff;"></iframe>`
             : node.children.map((child) => render(child, box.x - pad, box.y - pad)).join('')
         } else if (node.type === 'group') {
           inner = node.children.map((child) => render(child, box.x - pad, box.y - pad)).join('')
@@ -2138,7 +2152,20 @@ window.__ModuleLoader__.load({
 
       patch(partial) {
         if (this.disposed) return
-        this.state = { ...this.state, ...partial }
+        const next = { ...this.state, ...partial }
+        const page = next.doc?.activePageId
+        this.pageScreenModes ??= new Map()
+        if (page !== this.state.doc?.activePageId) {
+          next.screenMode = this.pageScreenModes.get(page) ?? (next.doc?.nodes?.some(isHtmlFrame) ? 'html' : 'general')
+          next.htmlTarget = null
+          next.pathDraft = null
+        }
+        if (page && Object.hasOwn(partial, 'screenMode')) this.pageScreenModes.set(page, next.screenMode)
+        if (isHtmlOnlyContext(next) && !['select', 'hand', 'comment'].includes(next.tool)) {
+          next.tool = 'select'
+          next.pathDraft = null
+        }
+        this.state = next
         for (const listener of this.listeners) listener()
       }
 
@@ -2415,6 +2442,7 @@ window.__ModuleLoader__.load({
       }
 
       setTool(tool) {
+        if (isHtmlOnlyContext(this.state) && !['select', 'hand', 'comment'].includes(tool)) return
         const patch = { tool, editingId: null, hoverId: null, commentMode: tool === 'comment' ? this.state.commentMode : false }
         if ((tool === 'pen' || tool === 'polygon') && this.state.tool !== tool) {
           Object.assign(patch, { selection: [], scopeId: null, pathDraft: null })
@@ -2637,7 +2665,7 @@ window.__ModuleLoader__.load({
             method: 'POST',
             body: JSON.stringify({
               sessionId: this.sessionId,
-              prompt: this.t('commentPrompt'),
+              prompt: `${this.t('commentPrompt')}\n\n当前画布模式：${this.t(isHtmlOnlyContext(this.state) ? 'dynamicMode' : 'generalMode')}${isHtmlOnlyContext(this.state) ? '（HTML/CSS/JS）' : ''}`,
               selectionIds: [],
               comments: comments.map((comment, index) => ({
                 index: index + 1,
@@ -3030,6 +3058,7 @@ window.__ModuleLoader__.load({
 
       addShape(type, point) {
         if (!this.state.doc) return
+        if (isHtmlOnlyContext(this.state)) return
         let parentId = null
         let x = point.x
         let y = point.y
@@ -3057,6 +3086,7 @@ window.__ModuleLoader__.load({
 
       addImage(src, naturalWidth, naturalHeight, point) {
         if (!this.state.doc) return
+        if (isHtmlOnlyContext(this.state)) return
         const hit = this.frameAt(point)
         const max = 360
         const ratio = naturalWidth > 0 ? naturalHeight / naturalWidth : 0.7
@@ -4113,7 +4143,7 @@ window.__ModuleLoader__.load({
             method: 'POST',
             body: JSON.stringify({
               sessionId: this.sessionId,
-              prompt: this.fastDraftPrompt(prompt || this.t('commentPrompt')),
+              prompt: `当前画布模式：${this.t(isHtmlOnlyContext(this.state) ? 'dynamicMode' : 'generalMode')}${isHtmlOnlyContext(this.state) ? '（HTML/CSS/JS；改稿请更新 HTML，不要添加普通图层）' : '（图层式画布）'}\n\n` + this.fastDraftPrompt(prompt || this.t('commentPrompt')) + (this.state.htmlTarget && this.state.selection.length === 1 && this.state.selection[0] === this.state.htmlTarget.frameId ? `\n\nHTML 元素定位：${this.state.htmlTarget.selector}` : ''),
               selectionIds: this.state.selection,
               comments: comments.map((comment, index) => ({
                 index: index + 1,
@@ -4565,9 +4595,11 @@ window.__ModuleLoader__.load({
       .dsh-ds-empty-card h3 { margin: 8px 0 4px; font-size: 14px; font-weight: 600; }
       .dsh-ds-empty-card p { margin: 0 0 12px; color: var(--ds-muted); font-size: 12px; }
       .dsh-ds-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-      .dsh-ds-mode-switch { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-      .dsh-ds-mode-label { flex: none; color: var(--ds-muted); font-size: 11px; white-space: nowrap; }
-      .dsh-ds-mode-switch .dsh-ds-seg { flex: 1; min-width: 0; }
+      .dsh-ds-mode-switch { display: grid; gap: 8px; margin-top: 12px; padding: 10px; border: 1px solid var(--ds-line); border-radius: 8px; background: var(--ds-bg); text-align: left; }
+      .dsh-ds-mode-label { color: var(--ds-text); font-size: 12px; font-weight: 600; }
+      .dsh-ds-mode-switch .dsh-ds-seg button { min-height: 32px; height: auto; padding: 4px 6px; }
+      .dsh-ds-mode-switch .dsh-ds-seg button.on { outline: 1px solid var(--ds-accent); outline-offset: -1px; font-weight: 600; }
+      .dsh-ds-mode-beta { display: inline-block; margin-inline-start: 4px; padding: 1px 4px; border-radius: 4px; background: var(--ds-accent); color: var(--ds-on-accent); font-size: 9px; line-height: 1.4; }
       .dsh-ds-dynamic-hint { color: var(--ds-muted); font-size: 10px; line-height: 1.5; margin-bottom: 6px; }
       .dsh-ds-html-source { width: 100%; min-height: 150px; padding: 7px; resize: vertical; line-height: 1.5;
         font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 11px; tab-size: 2; }
@@ -4938,6 +4970,14 @@ window.__ModuleLoader__.load({
         : [{ id: '__page__', name: '页面 1' }]
       const activeId = state.doc && state.doc.activePageId
       const activePage = pages.find((page) => page.id === activeId) || pages[0]
+      const modeMark = (page) => {
+        const html = page.id === activeId
+          ? isHtmlOnlyContext(state)
+          : (store.pageScreenModes?.get(page.id) ?? (page.nodes?.some(isHtmlFrame) ? 'html' : 'general')) === 'html'
+        const label = t(html ? 'dynamicMode' : 'generalMode')
+        return h('span', { title: label, 'aria-label': label, role: 'img', style: { display: 'inline-flex', flex: 'none', marginInlineEnd: 4, color: html ? 'var(--dsw-alias-state-business-primary, #3974d6)' : 'inherit' } },
+          html ? h('span', { 'aria-hidden': true, style: { font: 'bold 10px monospace' } }, '</>') : h(Icon, { name: 'frame', size: 12 }))
+      }
       const signature = pages.map((page) => `${page.id}:${page.name}`).join('|')
       useEffect(() => {
         const root = rootRef.current
@@ -4969,7 +5009,7 @@ window.__ModuleLoader__.load({
       return h('div', { ref: rootRef, className: `dsh-ds-pages${compact ? ' compact' : ''}` },
         h('div', { className: 'dsh-ds-pages-measure', ref: measureRef, 'aria-hidden': true },
           ...pages.map((page) => h('span', { key: page.id, className: `dsh-ds-page${page.id === activeId ? ' active' : ''}` },
-            h('span', { className: 'dsh-ds-page-name' }, page.name),
+            modeMark(page), h('span', { className: 'dsh-ds-page-name' }, page.name),
             page.id === activeId && pages.length > 1
               ? h('span', { className: 'dsh-ds-page-close' }, h(Icon, { name: 'close', size: 10 }))
               : null)),
@@ -4980,7 +5020,7 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button', className: 'dsh-ds-pagecompact-btn', title: activePage.name, 'aria-expanded': menuOpen,
               onClick: () => setMenuOpen(!menuOpen),
-            }, h('span', { className: 'dsh-ds-page-name' }, activePage.name), h(Icon, { name: 'chevronDown', size: 11 })),
+            }, modeMark(activePage), h('span', { className: 'dsh-ds-page-name' }, activePage.name), h(Icon, { name: 'chevronDown', size: 11 })),
             menuOpen ? h('div', { className: 'dsh-ds-pagemenu' },
               ...pages.map((page) => h('div', { key: page.id, className: 'dsh-ds-pagemenu-row' },
                 page.id === renaming
@@ -4988,7 +5028,7 @@ window.__ModuleLoader__.load({
                   : h('button', {
                     type: 'button', className: `dsh-ds-pagemenu-name${page.id === activeId ? ' on' : ''}`,
                     onClick: () => { store.switchPage(page.id); setMenuOpen(false) },
-                  }, page.name),
+                   }, modeMark(page), page.name),
                 page.id !== renaming
                   ? h('button', {
                     type: 'button', className: 'dsh-ds-mini', title: t('renamePage'),
@@ -5017,9 +5057,9 @@ window.__ModuleLoader__.load({
             className: `dsh-ds-page${page.id === activeId ? ' active' : ''}`,
             title: page.name,
             onClick: () => store.switchPage(page.id),
-            onDoubleClick: () => { setRenaming(page.id); setDraft(page.name) },
-          },
-            h('span', { className: 'dsh-ds-page-name' }, page.name),
+             onDoubleClick: () => { setRenaming(page.id); setDraft(page.name) },
+           },
+             modeMark(page), h('span', { className: 'dsh-ds-page-name' }, page.name),
             page.id === activeId && pages.length > 1
               ? h('button', {
                 type: 'button', className: 'dsh-ds-page-close', title: t('remove'),
@@ -5070,7 +5110,10 @@ window.__ModuleLoader__.load({
     }
 
     function ToolDock({ store, state, t }) {
-      const tools = [
+      const tools = isHtmlOnlyContext(state) ? [
+        ['select', 'select', 'select', 'V'],
+        ['hand', 'hand', 'hand', 'H'],
+      ] : [
         ['select', 'select', 'select', 'V'],
         ['hand', 'hand', 'hand', 'H'],
         null,
@@ -5167,12 +5210,30 @@ window.__ModuleLoader__.load({
           }, h('iframe', {
             key: `html-${node.id}`,
             title: `${node.name || '动态画板'} HTML`,
-            srcDoc: node.html || '',
-            sandbox: 'allow-scripts',
+            srcDoc: '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; base-uri \'none\'; form-action \'none\'">' + (node.html || ''),
+            sandbox: 'allow-same-origin',
             tabIndex: -1,
             'aria-hidden': true,
             style: { display: 'block', width: '100%', height: '100%', border: 0, pointerEvents: 'none', background: '#fff' },
-          }))
+          }), state.tool === 'select' ? h('div', {
+            style: { position: 'absolute', inset: 0 },
+            onPointerDown: (event) => {
+              if (event.button !== 0 || state.spaceHeld) return
+              event.stopPropagation()
+              const iframe = event.currentTarget.previousElementSibling
+              const rect = iframe.getBoundingClientRect()
+              const target = rect.width && rect.height && iframe.contentDocument?.elementFromPoint((event.clientX - rect.left) * iframe.clientWidth / rect.width, (event.clientY - rect.top) * iframe.clientHeight / rect.height)
+              const path = []
+              for (let el = target; el?.parentElement; el = el.parentElement) {
+                path.unshift(`${CSS.escape(el.localName)}:nth-child(${Array.prototype.indexOf.call(el.parentElement.children, el) + 1})`)
+              }
+              store.setSelection([node.id])
+              const box = path.length ? target.getBoundingClientRect() : null
+              store.patch({ htmlTarget: box ? { frameId: node.id, selector: path.join(' > '), box: { left: box.left, top: box.top, width: box.width, height: box.height } } : null })
+            },
+          }, state.htmlTarget?.frameId === node.id && state.selection.includes(node.id) ? h('span', {
+            style: { position: 'absolute', pointerEvents: 'none', outline: '2px solid #60a5fa', ...state.htmlTarget.box },
+          }) : null) : null)
         } else {
           content = h('div', {
             style: {
@@ -5419,6 +5480,9 @@ window.__ModuleLoader__.load({
 
     function FrameExportMenu({ store, state, frame, abs, t }) {
       const open = state.frameExportId === frame.id
+      const formats = frame.mode === 'html' || state.screenMode === 'html' || isHtmlOnlyContext(state)
+        ? ['html']
+        : ['html', 'zip', 'png', 'pdf', 'svg', 'json', 'flutter']
       return h('div', {
         className: 'dsh-ds-frame-export',
         style: { left: abs.x, top: abs.y, width: abs.w },
@@ -5451,7 +5515,7 @@ window.__ModuleLoader__.load({
             }, h(Icon, { name: 'download', size: 13 })),
           ),
           open ? h('div', { className: 'dsh-ds-frame-export-menu', onPointerDown: (event) => event.stopPropagation() },
-            ...['html', 'zip', 'png', 'pdf', 'svg', 'json', 'flutter'].map((format) => h('button', {
+            ...formats.map((format) => h('button', {
               key: format, type: 'button',
               onClick: () => { store.exportArtboard(frame.id, format); store.patch({ frameExportId: null }) },
             }, format.toUpperCase())),
@@ -5989,8 +6053,11 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dsh-ds-mode-label' }, t('screenMode')),
         h(Seg, {
           value: state.screenMode === 'html' ? 'html' : 'general',
-          options: [['general', t('generalMode')], ['html', t('dynamicMode')]],
-          onChange: (mode) => store.patch({ screenMode: mode }),
+          options: [['general', t('generalMode')], ['html', h(React.Fragment, null, t('dynamicMode'), h('span', { className: 'dsh-ds-mode-beta' }, 'Beta'))]],
+          onChange: (mode) => {
+            store.patch({ screenMode: mode })
+            if (mode === 'html' && store.state.tool !== 'select') store.setTool('select')
+          },
         }),
       )
     }
@@ -7005,6 +7072,7 @@ window.__ModuleLoader__.load({
         readImageFile(store, file, point)
       }
 
+      const htmlOnlyExports = state.screenMode === 'html' || Boolean(state.doc && state.doc.nodes.some(isHtmlFrame))
       let content
       if (state.status === 'loading') {
         content = h('div', { className: 'dsh-ds-center' }, h('span', { className: 'dsh-ds-spin' }), h('span', null, t('loading')))
@@ -7048,20 +7116,22 @@ window.__ModuleLoader__.load({
         }),
         state.exportOpen ? h('div', { className: 'dsh-ds-exports' },
           h('button', { type: 'button', onClick: () => store.patch({ briefOpen: true, exportOpen: false }) }, t('brief')),
-          h('button', { type: 'button', onClick: () => store.patch({ exportOpen: false, designExportOpen: true }) }, t('exportDesign')),
+          htmlOnlyExports ? null : h('button', { type: 'button', onClick: () => store.patch({ exportOpen: false, designExportOpen: true }) }, t('exportDesign')),
           h('button', { type: 'button', onClick: () => { triggerImport(); store.patch({ exportOpen: false }) } }, t('importDesign')),
           h('button', { type: 'button', onClick: () => { store.exportHtml(); store.patch({ exportOpen: false }) } }, t('exportHtml')),
           h('button', {
             type: 'button', disabled: state.previewStarting,
             onClick: () => { store.patch({ exportOpen: false }); store.previewHtml() },
           }, t(state.previewStarting ? 'previewStarting' : 'previewHtml')),
-          h('button', { type: 'button', onClick: () => { store.exportZip(); store.patch({ exportOpen: false }) } }, t('exportZip')),
-          h('button', { type: 'button', onClick: () => { store.exportJson(); store.patch({ exportOpen: false }) } }, t('exportJson')),
-          h('button', { type: 'button', onClick: () => { store.exportSvg(); store.patch({ exportOpen: false }) } }, t('exportSvg')),
-          h('button', { type: 'button', onClick: () => { store.exportPng(); store.patch({ exportOpen: false }) } }, t('exportPng')),
-          h('button', { type: 'button', onClick: () => { store.exportPdf(); store.patch({ exportOpen: false }) } }, t('exportPdf')),
-          h('button', { type: 'button', onClick: () => { store.exportFlutter(); store.patch({ exportOpen: false }) } }, t('exportFlutter')),
-          h('button', { type: 'button', onClick: () => { store.copyJson(); store.patch({ exportOpen: false }) } }, t('copyJson')),
+          ...(htmlOnlyExports ? [] : [
+            h('button', { type: 'button', onClick: () => { store.exportZip(); store.patch({ exportOpen: false }) } }, t('exportZip')),
+            h('button', { type: 'button', onClick: () => { store.exportJson(); store.patch({ exportOpen: false }) } }, t('exportJson')),
+            h('button', { type: 'button', onClick: () => { store.exportSvg(); store.patch({ exportOpen: false }) } }, t('exportSvg')),
+            h('button', { type: 'button', onClick: () => { store.exportPng(); store.patch({ exportOpen: false }) } }, t('exportPng')),
+            h('button', { type: 'button', onClick: () => { store.exportPdf(); store.patch({ exportOpen: false }) } }, t('exportPdf')),
+            h('button', { type: 'button', onClick: () => { store.exportFlutter(); store.patch({ exportOpen: false }) } }, t('exportFlutter')),
+            h('button', { type: 'button', onClick: () => { store.copyJson(); store.patch({ exportOpen: false }) } }, t('copyJson')),
+          ]),
         ) : null,
         content,
         state.toast ? h('div', { className: `dsh-ds-toast ${state.toast.kind || ''}` }, state.toast.message) : null,
@@ -7146,7 +7216,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
       /** Test seam: lets Node tests exercise the editor store without React. */
-      __test: { EditorStore, NodeView, FrameExportMenu, ScreenModeSwitch, EmptyState },
+      __test: { EditorStore, NodeView, FrameExportMenu, ScreenModeSwitch, EmptyState, ToolDock },
       apply(ctx) {
         const NS = 'designer'
         const id = '@local/dsh-design-studio'

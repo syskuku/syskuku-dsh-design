@@ -241,7 +241,7 @@ test('static full-document HTML embeds a dynamic frame as a sandboxed iframe', (
   assert.match(html, /<iframe sandbox="allow-scripts" title="动态首页"/)
   assert.match(html, /srcdoc="[^"]*&lt;!doctype html&gt;.*&lt;button id=&quot;go&quot;&gt;点我&lt;\/button&gt;/)
   assert.match(html, /\&lt;script&gt;document\.title=&quot;live&quot;&lt;\/script&gt;/)
-  assert.match(html, /pointer-events:none/)
+  assert.doesNotMatch(html.match(/<iframe[^>]+>/)[0], /pointer-events:none/)
 })
 
 test('.syskukudesign can embed current fonts when requested', async () => {
