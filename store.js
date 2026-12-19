@@ -401,6 +401,9 @@ export function normalizeDoc(raw) {
             parentId: typeof comment.parentId === 'string' && comment.parentId ? comment.parentId.slice(0, 80) : (first.parentId || ''),
             parentName: text(comment.parentName, first.parentName || '', 120),
             targets,
+            ...(typeof comment.htmlSelector === 'string' && comment.htmlSelector.trim()
+              ? { htmlSelector: comment.htmlSelector.trim().slice(0, 4000) }
+              : {}),
             text: text(comment.text, '', 4000),
             x: num(comment.x, 0),
             y: num(comment.y, 0),

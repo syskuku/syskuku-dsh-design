@@ -25,11 +25,11 @@ function findArtboard(snapshot, id) {
   return null
 }
 
-function snapshotSignature(snapshot) {
-  // The browser computes the same tiny hash over the SSE payload. It lets a
-  // standalone page ignore the snapshot it already contains, instead of
-  // reloading in a loop on the initial Server-Sent Event.
-  const text = JSON.stringify(snapshot ?? null)
+function snapshotSignature(html) {
+  // The browser computes the same tiny hash over just this artboard's HTML.
+  // Unrelated edits (another board, a decorative change, updatedAt) must not
+  // reload a standalone page and discard its in-page interaction state.
+  const text = String(html ?? '')
   let hash = 5381
   for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 33) ^ text.charCodeAt(i)) >>> 0
   return hash.toString(36)
@@ -41,8 +41,8 @@ function snapshotSignature(snapshot) {
  * added so that the browser tab can return to the board navigator.
  */
 function standaloneHtml(artboard, snapshot, withBackLink) {
-  const signature = '<span id="__syskukuSignature" hidden data-signature="' + snapshotSignature(snapshot) + '"></span>'
-  const live = '<script>(()=>{if(window.__syskukuStandaloneLive)return;window.__syskukuStandaloneLive=true;const own=document.querySelector("#__syskukuSignature").dataset.signature;const sign=(value)=>{let h=5381;for(let i=0;i<value.length;i++)h=(Math.imul(h,33)^value.charCodeAt(i))>>>0;return h.toString(36)};const source=new EventSource("../events");source.addEventListener("snapshot",(event)=>{if(sign(event.data)===own)return;source.close();location.reload()});})();</'
+  const signature = '<span id="__syskukuSignature" hidden data-signature="' + snapshotSignature(artboard.html) + '" data-board-id="' + encodeURIComponent(String(artboard.id)) + '"></span>'
+  const live = '<script>(()=>{if(window.__syskukuStandaloneLive)return;window.__syskukuStandaloneLive=true;const marker=document.querySelector("#__syskukuSignature");const own=marker.dataset.signature;const boardId=decodeURIComponent(marker.dataset.boardId);const sign=(value)=>{let h=5381;for(let i=0;i<value.length;i++)h=(Math.imul(h,33)^value.charCodeAt(i))>>>0;return h.toString(36)};const source=new EventSource("../events");source.addEventListener("snapshot",(event)=>{try{const snapshot=JSON.parse(event.data);let html=null;for(const page of snapshot.pages||[]){for(const board of page.artboards||[]){if(String(board.id)===boardId&&typeof board.html==="string")html=board.html;}}if(html!==null&&sign(html)===own)return;}catch{}source.close();location.reload();});})();</'
   const back = withBackLink
     ? '<a href="../" style="position:fixed;left:18px;bottom:18px;z-index:2147483647;display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:999px;background:rgba(20,26,31,.86);color:#fff;font:600 12px/1.2 ui-sans-serif,system-ui,sans-serif;text-decoration:none;box-shadow:0 6px 22px rgba(0,0,0,.28);backdrop-filter:blur(8px)">← 返回预览工作台</a>'
     : ''

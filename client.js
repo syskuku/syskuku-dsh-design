@@ -227,6 +227,10 @@ window.__ModuleLoader__.load({
       commentList: '本页评论',
       commentTarget: '评论组件',
       commentPick: '选择要评论的组件',
+      htmlElement: 'HTML 元素',
+      askHtmlElement: '向 AI 提问这个元素',
+      askHtmlContext: '正在针对 {selector} 提问',
+      selectWholeArtboard: '选回整块画板',
       commentPickActive: '评论中：请点击画布上的组件',
       commentPickPlaceholder: '点击画布上的组件，选中后再写要求',
       queueAdd: '加入队列',
@@ -492,6 +496,10 @@ window.__ModuleLoader__.load({
       commentList: 'Comments on this page',
       commentTarget: 'Commenting on',
       commentPick: 'Pick a component to comment on',
+      htmlElement: 'HTML element',
+      askHtmlElement: 'Ask AI about this element',
+      askHtmlContext: 'Asking about {selector}',
+      selectWholeArtboard: 'Select whole artboard',
       commentPickActive: 'Comment mode: click a component on the canvas',
       commentPickPlaceholder: 'Click a component on the canvas, then type the change',
       queueAdd: 'Add to queue',
@@ -1485,7 +1493,7 @@ window.__ModuleLoader__.load({
 
     const DESIGN_FORMAT = 'dsh-design'
     const DESIGN_SCHEMA_VERSION = 4
-    const DESIGN_APP_VERSION = '0.2.5'
+const DESIGN_APP_VERSION = '0.2.6'
     const DESIGN_MIN_READER_VERSION = '0.2.5'
 
     function compareDesignVersions(left, right) {
@@ -2141,6 +2149,7 @@ window.__ModuleLoader__.load({
         this.previewUrl = ''
         this.previewFrameId = ''
         this.previewErrorShown = ''
+        this.previewSessions = new Map()
       }
 
       getState = () => this.state
@@ -2161,9 +2170,13 @@ window.__ModuleLoader__.load({
           next.pathDraft = null
         }
         if (page && Object.hasOwn(partial, 'screenMode')) this.pageScreenModes.set(page, next.screenMode)
-        if (isHtmlOnlyContext(next) && !['select', 'hand', 'comment'].includes(next.tool)) {
+        const enteringHtml = next.screenMode === 'html' &&
+          (page !== this.state.doc?.activePageId || this.state.screenMode !== 'html')
+        if (enteringHtml || (isHtmlOnlyContext(next) && !['select', 'hand', 'comment'].includes(next.tool))) {
           next.tool = 'select'
           next.pathDraft = null
+          next.commentPick = false
+          next.commentMode = false
         }
         this.state = next
         for (const listener of this.listeners) listener()
@@ -2272,6 +2285,7 @@ window.__ModuleLoader__.load({
           conflict: null,
           incoming: null,
           selection: this.state.selection.filter((id) => valid.has(id)),
+          htmlTarget: null,
           history: { past: [], future: [] },
           editSeq: this.state.editSeq + 1,
         })
@@ -2501,7 +2515,7 @@ window.__ModuleLoader__.load({
         if (found) {
           scopeId = isContainer(found.node) ? found.node.id : (found.parent ? found.parent.id : null)
         }
-        this.patch({ selection: ids, scopeId, hoverId: null })
+        this.patch({ selection: ids, scopeId, hoverId: null, htmlTarget: null })
       }
 
       startComment(point) {
@@ -2515,6 +2529,33 @@ window.__ModuleLoader__.load({
 
       toggleCommentPick() {
         const next = this.state.tool !== 'comment'
+        if (next && this.state.selection.length === 1 && this.state.htmlTarget
+          && this.state.htmlTarget.frameId === this.state.selection[0] && this.state.doc) {
+          const found = findNode(this.state.doc.nodes, this.state.htmlTarget.frameId)
+          const abs = absoluteMap(this.state.doc.nodes)[this.state.htmlTarget.frameId]
+          if (found && isHtmlFrame(found.node) && abs && this.state.htmlTarget.box) {
+            const box = this.state.htmlTarget.box
+            const target = {
+              nodeId: found.node.id,
+              nodeName: found.node.name || '',
+              parentId: found.parent ? found.parent.id : '',
+              parentName: found.parent ? found.parent.name || '' : '',
+            }
+            this.patch({
+              commentPick: false,
+              commentText: '',
+              commentDraft: {
+                x: Math.round(abs.x + box.left + box.width / 2),
+                y: Math.round(abs.y + box.top + box.height / 2),
+                ...target,
+                targets: [target],
+                htmlSelector: this.state.htmlTarget.selector,
+              },
+            })
+            this.setTool('select')
+            return
+          }
+        }
         if (next && this.state.selection.length > 1 && this.state.doc) {
           const absMap = absoluteMap(this.state.doc.nodes)
           const targets = []
@@ -2608,6 +2649,7 @@ window.__ModuleLoader__.load({
             parentName: draft.parentName || '',
           }] : [])
         const first = targets[0] || {}
+        const htmlSelector = typeof draft.htmlSelector === 'string' ? draft.htmlSelector.trim() : ''
         const nodeFields = targets.length > 1
           ? {
             nodeId: first.nodeId || '',
@@ -2619,12 +2661,13 @@ window.__ModuleLoader__.load({
             nodeId: draft.nodeId || first.nodeId || '',
             nodeName: draft.nodeName || first.nodeName || '',
             parentId: draft.parentId || first.parentId || '',
-            parentName: draft.parentName || first.parentName || '',
+          parentName: draft.parentName || first.parentName || '',
           }
         const comment = {
           id: newId('comment'),
           ...nodeFields,
           targets,
+          ...(htmlSelector ? { htmlSelector } : {}),
           text,
           x: draft.x,
           y: draft.y,
@@ -2683,6 +2726,7 @@ window.__ModuleLoader__.load({
                   }] : []),
                 x: comment.x,
                 y: comment.y,
+                htmlSelector: comment.htmlSelector || '',
                 text: comment.text,
               })),
             }),
@@ -2710,6 +2754,10 @@ window.__ModuleLoader__.load({
       escapeSelection() {
         const doc = this.state.doc
         if (!doc) return
+        if (activeHtmlTarget(this.state)) {
+          this.patch({ htmlTarget: null })
+          return
+        }
         const scopeId = this.state.scopeId
         const selection = this.state.selection
         if (scopeId) {
@@ -3757,6 +3805,7 @@ window.__ModuleLoader__.load({
       async previewHtml(doc = this.state.doc, options = {}) {
         if (!doc || this.state.previewStarting) return
         const frameId = options && options.frameId ? String(options.frameId) : ''
+        const previewId = frameId ? `play:${frameId}` : 'workbench'
         const snapshot = this.buildPreviewSnapshot(doc)
         if (!snapshot || !snapshot.pages.length) {
           this.toast(this.t('previewEmpty'), 'error')
@@ -3766,7 +3815,7 @@ window.__ModuleLoader__.load({
         try {
           const response = await api('/preview/start', {
             method: 'POST',
-            body: JSON.stringify({ sessionId: this.sessionId, snapshot }),
+            body: JSON.stringify({ sessionId: this.sessionId, previewId, snapshot }),
           })
           if (!response || typeof response.url !== 'string' || !response.url) {
             throw new Error('preview service returned no URL')
@@ -3776,6 +3825,7 @@ window.__ModuleLoader__.load({
           this.previewFrameId = frameId
           this.previewErrorShown = ''
           this.previewSending = false
+          this.previewSessions.set(previewId, { previewId, frameId, url: response.url, doc: this.state.doc, errorShown: '' })
           this.patch({ previewStarting: false })
           if (!this.previewTimer) {
             this.previewTimer = setInterval(() => { this.pushPreview() }, 450)
@@ -3802,25 +3852,31 @@ window.__ModuleLoader__.load({
       }
 
       async pushPreview() {
-        if (this.disposed || !this.previewUrl || !this.state.doc || this.previewSending) return
-        if (this.state.doc === this.previewDoc) return
-        const doc = this.previewFrameId ? this.artboardDoc(this.previewFrameId) : this.state.doc
-        if (!doc) return
+        if (this.disposed || !this.state.doc || this.previewSending || !this.previewSessions?.size) return
+        const changed = [...this.previewSessions.values()].filter((session) => session.doc !== this.state.doc)
+        if (!changed.length) return
         this.previewSending = true
         try {
-          const snapshot = this.buildPreviewSnapshot(doc)
-          if (!snapshot) return
-          await api('/preview/publish', {
-            method: 'POST',
-            body: JSON.stringify({ sessionId: this.sessionId, snapshot }),
-          })
-          this.previewDoc = this.state.doc
-          this.previewErrorShown = ''
-        } catch (error) {
-          const message = error && error.message ? error.message : String(error)
-          if (this.previewErrorShown !== message) {
-            this.previewErrorShown = message
-            this.toast(this.t('previewSyncFailed'), 'error')
+          for (const session of changed) {
+            const doc = session.frameId ? this.artboardDoc(session.frameId) : this.state.doc
+            if (!doc) continue
+            const snapshot = this.buildPreviewSnapshot(doc)
+            if (!snapshot) continue
+            try {
+              await api('/preview/publish', {
+                method: 'POST',
+                body: JSON.stringify({ sessionId: this.sessionId, previewId: session.previewId, snapshot }),
+              })
+              session.doc = this.state.doc
+              session.errorShown = ''
+              this.previewErrorShown = ''
+            } catch (error) {
+              const message = error && error.message ? error.message : String(error)
+              if (session.errorShown !== message) {
+                session.errorShown = message
+                this.toast(this.t('previewSyncFailed'), 'error')
+              }
+            }
           }
         } finally {
           this.previewSending = false
@@ -4153,6 +4209,7 @@ window.__ModuleLoader__.load({
                 parentName: comment.parentName,
                 x: comment.x,
                 y: comment.y,
+                htmlSelector: comment.htmlSelector || '',
                 text: comment.text,
               })),
             }),
@@ -4243,6 +4300,7 @@ window.__ModuleLoader__.load({
           clearInterval(this.previewTimer)
           this.previewTimer = null
         }
+        this.previewSessions?.clear()
         this.previewUrl = ''
         this.previewFrameId = ''
         if (this.events) {
@@ -4468,11 +4526,12 @@ window.__ModuleLoader__.load({
       }
       .dsh-ds-sel {
         position: absolute; pointer-events: none;
+        z-index: 2;
         border-style: solid; border-color: var(--ds-accent);
         box-shadow: 0 0 0 1px color-mix(in srgb, var(--ds-accent) 25%, transparent);
       }
       .dsh-ds-handle {
-        position: absolute; pointer-events: auto;
+        position: absolute; pointer-events: auto; z-index: 2;
         background: var(--ds-on-accent); border-style: solid; border-color: var(--ds-accent);
         border-radius: 2px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ds-accent) 45%, transparent);
       }
@@ -4492,6 +4551,7 @@ window.__ModuleLoader__.load({
       .dsh-ds-hover { position: absolute; pointer-events: none; border: 1px solid color-mix(in srgb, var(--ds-accent) 65%, transparent); }
       .dsh-ds-selection-bar {
         position: absolute; display: flex; align-items: center; gap: 2px;
+        z-index: 3;
         padding: 3px; border: 1px solid var(--ds-line); border-radius: 8px;
         background: var(--ds-panel); box-shadow: 0 6px 18px rgba(15,23,42,.16);
         pointer-events: auto; white-space: nowrap;
@@ -4506,6 +4566,30 @@ window.__ModuleLoader__.load({
       .dsh-ds-selection-bar-name {
         max-width: 120px; overflow: hidden; text-overflow: ellipsis;
         padding: 0 6px 0 4px; color: var(--ds-muted); font-size: 10px;
+      }
+      .dsh-ds-selection-bar.html-element {
+        border-color: color-mix(in srgb, var(--ds-accent) 55%, var(--ds-line));
+        box-shadow: 0 6px 20px color-mix(in srgb, var(--ds-accent) 22%, transparent);
+      }
+      .dsh-ds-selection-bar-btn.with-label {
+        width: auto; padding: 0 7px; gap: 4px;
+        font-size: 11px; font-weight: 500; white-space: nowrap;
+      }
+      .dsh-ds-selection-bar-btn.primary { background: var(--ds-accent); color: var(--ds-on-accent); }
+      .dsh-ds-selection-bar-btn.primary:hover { background: var(--ds-accent); color: var(--ds-on-accent); filter: brightness(1.06); }
+      .dsh-ds-ask-htmlcontext {
+        display: flex; align-items: center; gap: 5px; min-width: 0;
+        padding: 0 11px; color: var(--ds-accent); font-size: 11px;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .dsh-ds-ask-htmlcontext code {
+        min-width: 0; padding: 2px 5px; border-radius: 4px;
+        background: color-mix(in srgb, var(--ds-accent) 12%, transparent);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 10px; overflow: hidden; text-overflow: ellipsis;
+      }
+      .dsh-ds-ask-htmlcontext > span:last-child {
+        min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ds-muted);
       }
       .dsh-ds-pin {
         position: absolute; width: 22px; height: 22px; border-radius: 11px 11px 11px 2px;
@@ -4905,6 +4989,10 @@ window.__ModuleLoader__.load({
       brief: [{ tag: 'rect', x: 5, y: 4, width: 14, height: 16, rx: 2 }, { d: 'M8 8h8M8 12h8M8 16h5' }],
       refresh: [{ d: 'M20 12a8 8 0 1 1-2.3-5.6' }, { d: 'M20 4v5h-5' }],
       comment: [{ d: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9A1.5 1.5 0 0 1 18.5 16H12l-5 4v-4H5.5A1.5 1.5 0 0 1 4 14.5v-9Z' }],
+      ai: [
+        { d: 'M11 3.5 12.7 8l4.5 1.7-4.5 1.7L11 16l-1.7-4.6L4.8 9.7 9.3 8 11 3.5Z' },
+        { d: 'M18 14l.8 2.2L21 17l-2.2.8L18 20l-.8-2.2L15 17l2.2-.8L18 14Z' },
+      ],
       settings: [{ tag: 'circle', cx: 12, cy: 12, r: 3 }, { d: 'M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.3a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 2.9 14H2.8a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 7a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 2.9V2.8a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 17 4.7a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21.1 10h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.7 1Z' }],
       group: [{ tag: 'rect', x: 4, y: 4, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 13, y: 13, width: 7, height: 7, rx: 1.5 }, { d: 'M11 11h2v2h-2z' }],
       ungroup: [{ tag: 'rect', x: 3, y: 3, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 14, y: 3, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 3, y: 14, width: 7, height: 7, rx: 1.5 }, { tag: 'rect', x: 14, y: 14, width: 7, height: 7, rx: 1.5 }],
@@ -5214,26 +5302,32 @@ window.__ModuleLoader__.load({
             sandbox: 'allow-same-origin',
             tabIndex: -1,
             'aria-hidden': true,
-            style: { display: 'block', width: '100%', height: '100%', border: 0, pointerEvents: 'none', background: '#fff' },
+            style: { display: 'block', width: '100%', height: '100%', border: 0, pointerEvents: state.tool === 'select' ? 'auto' : 'none', background: '#fff' },
           }), state.tool === 'select' ? h('div', {
-            style: { position: 'absolute', inset: 0 },
+            style: { position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'auto' },
             onPointerDown: (event) => {
               if (event.button !== 0 || state.spaceHeld) return
               event.stopPropagation()
               const iframe = event.currentTarget.previousElementSibling
               const rect = iframe.getBoundingClientRect()
-              const target = rect.width && rect.height && iframe.contentDocument?.elementFromPoint((event.clientX - rect.left) * iframe.clientWidth / rect.width, (event.clientY - rect.top) * iframe.clientHeight / rect.height)
+              const sx = rect.width > 0 ? iframe.clientWidth / rect.width : 1
+              const sy = rect.height > 0 ? iframe.clientHeight / rect.height : 1
+              const target = rect.width && rect.height && iframe.contentDocument?.elementFromPoint((event.clientX - rect.left) * sx, (event.clientY - rect.top) * sy)
               const path = []
               for (let el = target; el?.parentElement; el = el.parentElement) {
-                path.unshift(`${CSS.escape(el.localName)}:nth-child(${Array.prototype.indexOf.call(el.parentElement.children, el) + 1})`)
+                path.unshift(`${window.CSS.escape(el.localName)}:nth-child(${Array.prototype.indexOf.call(el.parentElement.children, el) + 1})`)
               }
               store.setSelection([node.id])
               const box = path.length ? target.getBoundingClientRect() : null
-              store.patch({ htmlTarget: box ? { frameId: node.id, selector: path.join(' > '), box: { left: box.left, top: box.top, width: box.width, height: box.height } } : null })
+              const localBox = box ? {
+                left: Math.round(box.left * 100) / 100,
+                top: Math.round(box.top * 100) / 100,
+                width: Math.round(box.width * 100) / 100,
+                height: Math.round(box.height * 100) / 100,
+              } : null
+              store.patch({ htmlTarget: localBox ? { frameId: node.id, selector: path.join(' > '), box: localBox } : null })
             },
-          }, state.htmlTarget?.frameId === node.id && state.selection.includes(node.id) ? h('span', {
-            style: { position: 'absolute', pointerEvents: 'none', outline: '2px solid #60a5fa', ...state.htmlTarget.box },
-          }) : null) : null)
+          }) : null)
         } else {
           content = h('div', {
             style: {
@@ -5284,10 +5378,34 @@ window.__ModuleLoader__.load({
       }, label, content)
     }
 
+    function activeHtmlTarget(state) {
+      const target = state && state.htmlTarget
+      if (!target || !target.box || !state.doc) return null
+      if (state.selection.length !== 1 || state.selection[0] !== target.frameId) return null
+      const found = findNode(state.doc.nodes, target.frameId)
+      if (!found || !isHtmlFrame(found.node)) return null
+      return target
+    }
+
+    function htmlTargetTag(selector) {
+      const part = String(selector || '').split(' > ').pop() || ''
+      const match = /^([a-zA-Z][\w-]*)/.exec(part)
+      return match ? match[1].toLowerCase() : 'element'
+    }
+
     function SelectionOverlay({ store, state, absMap, t }) {
       const selection = state.selection
       if (!selection.length) return null
-      const boxes = selection.map((id) => absMap[id]).filter(Boolean)
+      const htmlTarget = activeHtmlTarget(state)
+      const htmlFrameBox = htmlTarget ? absMap[htmlTarget.frameId] : null
+      const boxes = htmlTarget && htmlFrameBox
+        ? [{
+          x: htmlFrameBox.x + htmlTarget.box.left,
+          y: htmlFrameBox.y + htmlTarget.box.top,
+          w: htmlTarget.box.width,
+          h: htmlTarget.box.height,
+        }]
+        : selection.map((id) => absMap[id]).filter(Boolean)
       if (!boxes.length) return null
       const left = Math.min(...boxes.map((box) => box.x))
       const top = Math.min(...boxes.map((box) => box.y))
@@ -5307,12 +5425,26 @@ window.__ModuleLoader__.load({
       }).length
       const allLocked = lockedCount === selection.length && selection.length > 0
       const isGroup = single && selectedNode && selectedNode.node.type === 'group'
-      const visibleHandles = selectedNode && selectedNode.node.type === 'group'
-        ? []
-        : selectedNode && selectedNode.node.autoHeight
-          ? handles.filter(([dir]) => dir === 'e' || dir === 'w')
-          : handles
-      const barButtons = [
+      const visibleHandles = htmlTarget ? []
+        : selectedNode && selectedNode.node.type === 'group'
+          ? []
+          : selectedNode && selectedNode.node.autoHeight
+            ? handles.filter(([dir]) => dir === 'e' || dir === 'w')
+            : handles
+      const barButtons = (htmlTarget ? [
+        {
+          id: 'ask-html', icon: 'ai', title: t('askHtmlElement'), label: t('askHtmlElement'),
+          primary: true, onClick: () => store.patch({ askOpen: true }),
+        },
+        {
+          id: 'comment-html', icon: 'comment', title: t('comment'), label: t('comment'),
+          onClick: () => store.toggleCommentPick(),
+        },
+        {
+          id: 'whole-artboard', icon: 'frame', title: t('selectWholeArtboard'),
+          onClick: () => store.patch({ htmlTarget: null }),
+        },
+      ] : [
         {
           id: 'lock',
           icon: allLocked ? 'lock' : 'unlock',
@@ -5330,9 +5462,9 @@ window.__ModuleLoader__.load({
         { id: 'layers', icon: 'layers', title: t('layers'), onClick: () => store.togglePanel('layers') },
         { id: 'props', icon: 'props', title: t('properties'), onClick: () => store.togglePanel('properties') },
         { id: 'comment', icon: 'comment', title: t('comment'), onClick: () => store.toggleCommentPick() },
-      ].filter(Boolean)
+      ]).filter(Boolean)
       const cornerHandles = []
-      if (single && selectedNode && selectedNode.node.type === 'path' && selectedNode.node.visible !== false && !selectedNode.node.locked && Array.isArray(selectedNode.node.points)) {
+      if (!htmlTarget && single && selectedNode && selectedNode.node.type === 'path' && selectedNode.node.visible !== false && !selectedNode.node.locked && Array.isArray(selectedNode.node.points)) {
         const path = selectedNode.node
         const abs = absMap[path.id]
         const points = path.points
@@ -5414,7 +5546,7 @@ window.__ModuleLoader__.load({
           }),
         )),
         h('div', {
-          className: 'dsh-ds-selection-bar',
+          className: `dsh-ds-selection-bar${htmlTarget ? ' html-element' : ''}`,
           style: {
             left,
             top: top - 10 / zoom,
@@ -5426,13 +5558,15 @@ window.__ModuleLoader__.load({
           ...barButtons.map((button) => h('button', {
             key: button.id,
             type: 'button',
-            className: `dsh-ds-selection-bar-btn${button.danger ? ' danger' : ''}`,
+            className: `dsh-ds-selection-bar-btn${button.danger ? ' danger' : ''}${button.label ? ' with-label' : ''}${button.primary ? ' primary' : ''}`,
             title: button.title,
             'aria-label': button.title,
             onClick: button.onClick,
-          }, h(Icon, { name: button.icon, size: 14 }))),
+          }, h(Icon, { name: button.icon, size: 14 }), button.label ? h('span', null, button.label) : null)),
           h('span', { className: 'dsh-ds-selection-bar-name' },
-            single ? (selectedNode ? selectedNode.node.name : '') : `${selection.length} 个图层`),
+            htmlTarget
+              ? `${t('htmlElement')} · <${htmlTargetTag(htmlTarget.selector)}>`
+              : single ? (selectedNode ? selectedNode.node.name : '') : `${selection.length} 个图层`),
         ),
         null,
       )
@@ -5715,7 +5849,7 @@ window.__ModuleLoader__.load({
                   ? `${state.commentDraft.targets.length} 个图层：${state.commentDraft.targets.map((target) => target.nodeName).join('、')}`
                   : state.commentDraft.nodeName
                     ? (state.commentDraft.parentName ? `${state.commentDraft.parentName} › ${state.commentDraft.nodeName}` : state.commentDraft.nodeName)
-                    : t('comment')),
+                    : t('comment'), state.commentDraft.htmlSelector ? ` · HTML ${state.commentDraft.htmlSelector}` : ''),
               ),
               h('textarea', {
                 className: 'dsh-ds-input',
@@ -6537,15 +6671,24 @@ window.__ModuleLoader__.load({
     }
 
     function AskBar({ store, state, t }) {
-      const meta = state.selection.length
-        ? t('askSelection', { n: state.selection.length })
-        : t('noSelection')
+      const htmlTarget = activeHtmlTarget(state)
+      const meta = htmlTarget
+        ? t('askHtmlContext', { selector: htmlTarget.selector })
+        : state.selection.length
+          ? t('askSelection', { n: state.selection.length })
+          : t('noSelection')
       const queue = store.pageComments()
       const inputRef = useRef(null)
       useEffect(() => {
         if (state.askOpen && inputRef.current) inputRef.current.focus()
       }, [state.askOpen])
       return h('div', { className: 'dsh-ds-askdock' },
+        htmlTarget ? h('div', { className: 'dsh-ds-ask-htmlcontext', title: htmlTarget.selector },
+          h(Icon, { name: 'ai', size: 13 }),
+          h('span', null, t('htmlElement')),
+          h('code', null, `<${htmlTargetTag(htmlTarget.selector)}>`),
+          h('span', null, htmlTarget.selector),
+        ) : null,
         h('div', { className: 'dsh-ds-askrow' },
           h('button', {
             type: 'button', className: `dsh-ds-askcomment${state.commentPick ? ' on' : ''}`,
@@ -6594,7 +6737,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dsh-ds-askqueue-target' },
                 comment.nodeName
                   ? (comment.parentName ? `${comment.parentName} › ${comment.nodeName}` : comment.nodeName)
-                  : t('queueNoTarget')),
+                  : t('queueNoTarget'), comment.htmlSelector ? ` · HTML ${comment.htmlSelector}` : ''),
               h('div', { className: 'dsh-ds-askqueue-text' }, comment.text),
             ),
             h('button', { type: 'button', className: 'dsh-ds-mini', title: t('remove'), onClick: () => store.removeComment(comment.id) },
@@ -7000,6 +7143,14 @@ window.__ModuleLoader__.load({
             store.redo()
             return
           }
+          const htmlElement = activeHtmlTarget(store.getState())
+          if (htmlElement && (
+            event.key === 'Delete' || event.key === 'Backspace' || event.key.startsWith('Arrow')
+            || (mod && ['d', 'g', 'l'].includes(event.key.toLowerCase()))
+          )) {
+            event.preventDefault()
+            return
+          }
           if (mod && event.key.toLowerCase() === 'd') {
             event.preventDefault()
             store.duplicateSelection()
@@ -7216,7 +7367,8 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
       /** Test seam: lets Node tests exercise the editor store without React. */
-      __test: { EditorStore, NodeView, FrameExportMenu, ScreenModeSwitch, EmptyState, ToolDock },
+      __test: { EditorStore, NodeView, SelectionOverlay, AskBar, FrameExportMenu, ScreenModeSwitch, EmptyState, ToolDock, activeHtmlTarget },
+      __testCSS: CSS,
       apply(ctx) {
         const NS = 'designer'
         const id = '@local/dsh-design-studio'

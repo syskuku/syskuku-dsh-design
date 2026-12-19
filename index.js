@@ -129,6 +129,15 @@ function previewSnapshotOf(body) {
   return snapshot
 }
 
+function previewKeyOf(base, body) {
+  const id = body && typeof body.previewId === 'string' ? body.previewId.trim() : ''
+  if (!id) return base
+  if (id.length > 160 || !/^[A-Za-z0-9_.:-]+$/.test(id)) {
+    throw new DesignerError('invalid-preview', 'previewId is invalid')
+  }
+  return `${base}::${id}`
+}
+
 function nodeLine(node) {
   return `${node.name || node.id}（${node.type}，${Math.round(node.w)}×${Math.round(node.h)}）`
 }
@@ -506,7 +515,10 @@ export function apply(ctx, config = {}) {
                   ? `组件 ${targets.map((item) => `${item.nodeName || '未命名'}（${item.nodeId || '无ID'}）`).join('、')}（共 ${targets.length} 个元素，同一问题）`
                   : comment.nodeName ? `组件 ${comment.nodeName}（${comment.nodeId}）` : '未绑定组件（仅坐标）'
                 const parent = multi ? '' : comment.parentName ? ` · 父级组件 ${comment.parentName}（${comment.parentId}）` : ''
-                return `${index + 1}. 位置 (${Math.round(Number(comment.x) || 0)}, ${Math.round(Number(comment.y) || 0)}) · ${target}${parent}\n   ${String(comment.text).slice(0, 2000)}`
+                const htmlSelector = typeof comment.htmlSelector === 'string' && comment.htmlSelector.trim()
+                  ? ` · HTML 元素选择器 ${comment.htmlSelector.trim().slice(0, 2000)}`
+                  : ''
+                return `${index + 1}. 位置 (${Math.round(Number(comment.x) || 0)}, ${Math.round(Number(comment.y) || 0)}) · ${target}${parent}${htmlSelector}\n   ${String(comment.text).slice(0, 2000)}`
               }),
             ].join('\n')
             : ''
@@ -545,7 +557,7 @@ export function apply(ctx, config = {}) {
           if (req.method !== 'POST') throw new DesignerError('unsupported', 'use POST to start a preview')
           const body = await readJsonBody(req)
           const { cwd } = locate(body.sessionId)
-          const started = await previewHub.start(store.keyFor(cwd), previewSnapshotOf(body))
+          const started = await previewHub.start(previewKeyOf(store.keyFor(cwd), body), previewSnapshotOf(body))
           sendJson(res, 200, { ok: true, url: started.url })
           return
         }
@@ -553,7 +565,7 @@ export function apply(ctx, config = {}) {
           if (req.method !== 'POST') throw new DesignerError('unsupported', 'use POST to publish a preview snapshot')
           const body = await readJsonBody(req)
           const { cwd } = locate(body.sessionId)
-          const published = previewHub.publish(store.keyFor(cwd), previewSnapshotOf(body))
+          const published = previewHub.publish(previewKeyOf(store.keyFor(cwd), body), previewSnapshotOf(body))
           if (!published) throw new DesignerError('preview-not-started', 'start the preview before publishing')
           sendJson(res, 200, { ok: true })
           return

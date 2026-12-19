@@ -631,7 +631,8 @@ test('dynamic mode renders a static HTML iframe, a play button and a create-mode
   assert.ok(iframe.props.srcDoc.endsWith(html))
   assert.match(iframe.props.srcDoc, /Content-Security-Policy/)
   assert.equal(iframe.props.sandbox, 'allow-same-origin')
-  assert.equal(iframe.props.style.pointerEvents, 'none')
+  assert.equal(iframe.props.style.pointerEvents, 'auto', 'HTML hit-testing needs pointer events inside the iframe')
+  assert.ok(nodes.some((node) => node.props?.style?.zIndex === 1 && typeof node.props.onPointerDown === 'function'), 'the editor overlay intercepts clicks above the iframe')
   assert.equal(nodes.some((node) => node.props && node.props.style && node.props.style.position === 'absolute' && node.props.style.left === undefined), true)
   assert.match(JSON.stringify(tree), /动态页 · HTML/)
 
@@ -664,4 +665,247 @@ test('dynamic mode renders a static HTML iframe, a play button and a create-mode
   assert.equal(stopped, 1)
   assert.equal(store.played, frame.id)
   assert.deepEqual(patches, [{ frameExportId: null }])
+})
+
+test('an HTML element selection becomes a real comment with its selector and is sent to the AI', async () => {
+  const base = makeDoc()
+  const frame = {
+    ...base.nodes[0], id: 'f1', name: '动态页', mode: 'html', html: '<!doctype html><main><button>点我</button></main>',
+    children: [], autoHeight: false, minHeight: 0,
+  }
+  const doc = { ...base, nodes: [frame], pages: [{ ...base.pages[0], nodes: [frame] }], comments: [] }
+  const store = makeStore(doc)
+  const selector = 'main:nth-child(1) > button:nth-child(1)'
+  store.setSelection(['f1'])
+  store.patch({
+    screenMode: 'html',
+    htmlTarget: { frameId: 'f1', selector, box: { left: 10, top: 20, width: 100, height: 40 } },
+  })
+  store.toggleCommentPick()
+  assert.equal(store.state.commentDraft.htmlSelector, selector)
+  assert.equal(store.state.commentDraft.nodeId, 'f1')
+  assert.equal(store.state.commentDraft.x, 60)
+  assert.equal(store.state.commentDraft.y, 40)
+  assert.equal(store.state.commentPick, false)
+  assert.equal(store.state.tool, 'select')
+
+  store.patch({ commentText: '让按钮更明显' })
+  store.saveComment()
+  const saved = store.state.doc.comments.at(-1)
+  assert.equal(saved.htmlSelector, selector)
+  assert.equal(saved.nodeId, 'f1')
+
+  const previousFetch = globalThis.fetch
+  let called = null
+  globalThis.fetch = async (url, init) => {
+    called = { url, method: init.method, body: JSON.parse(init.body) }
+    if (String(url).endsWith('/doc')) {
+      return { ok: true, text: async () => JSON.stringify({ ok: true, doc: store.state.doc, version: store.state.version, baseVersion: store.state.version }) }
+    }
+    return { ok: true, text: async () => '{"ok":true}' }
+  }
+  try {
+    await store.sendComments()
+    assert.equal(called.url, '/dsh-designer/ask')
+    assert.equal(called.body.comments[0].htmlSelector, selector)
+    called = null
+    store.patch({ askDraft: '把按钮改成主色' })
+    await store.ask()
+    assert.equal(called.url, '/dsh-designer/ask')
+    assert.match(called.body.prompt, /HTML 元素定位：main:nth-child\(1\) > button:nth-child\(1\)/)
+    assert.equal(called.body.comments[0].htmlSelector, selector, 'the Ask AI input must also send the queued element comment selector')
+  } finally {
+    globalThis.fetch = previousFetch
+    store.dispose()
+  }
+})
+
+test('HTML element selection moves the border and floating bar to the element and exposes only AI actions', () => {
+  const base = makeDoc()
+  const frame = {
+    ...base.nodes[0], id: 'f1', name: '动态页', mode: 'html', x: 40, y: 30,
+    html: '<!doctype html><html><body><main><button>点我</button></main></body></html>',
+    children: [], autoHeight: false, minHeight: 0,
+  }
+  const doc = { ...base, nodes: [frame], pages: [{ ...base.pages[0], nodes: [frame] }], comments: [] }
+  const fakeReact = {
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: { ...(props || {}), children: children.flat(Infinity).filter((item) => item !== null && item !== undefined && item !== false) },
+      }
+    },
+  }
+  const ui = captured.factory((name) => (name === 'react' ? fakeReact : {})).__test
+  const calls = []
+  const store = {
+    patch(value) { calls.push(['patch', value]) },
+    toggleCommentPick() { calls.push(['comment']) },
+  }
+  const selector = 'body:nth-child(1) > main:nth-child(1) > button:nth-child(2)'
+  const target = { frameId: 'f1', selector, box: { left: 105, top: 140, width: 180, height: 48 } }
+  const state = { zoom: 2, selection: ['f1'], doc, htmlTarget: target, tool: 'select' }
+  const absMap = { f1: { x: 40, y: 30, w: 390, h: 844 } }
+  const nodes = []
+  const collect = (node) => {
+    if (!node || typeof node !== 'object') return
+    nodes.push(node)
+    if (Array.isArray(node.props && node.props.children)) node.props.children.forEach(collect)
+  }
+
+  let tree = ui.SelectionOverlay({ store, state, absMap, t: (key) => key })
+  collect(tree)
+  const box = nodes.find((node) => node.props && node.props.className === 'dsh-ds-sel')
+  assert.equal(box.props.style.left, 145, 'border follows the element inside the artboard, not the artboard edge')
+  assert.equal(box.props.style.top, 170)
+  assert.equal(box.props.style.width, 180)
+  assert.equal(box.props.style.height, 48)
+  assert.equal(nodes.filter((node) => String(node.props && node.props.className || '').startsWith('dsh-ds-handle ')).length, 0, 'inner HTML elements do not expose artboard resize handles')
+
+  const bar = nodes.find((node) => String(node.props && node.props.className || '').startsWith('dsh-ds-selection-bar '))
+  assert.ok(bar, 'a floating bar is drawn for the selected HTML element')
+  assert.match(bar.props.className, /html-element/)
+  assert.equal(bar.props.style.left, 145)
+  assert.equal(bar.props.style.top, 165)
+  const buttons = bar.props.children.filter((node) => node.type === 'button')
+  assert.deepEqual(buttons.map((node) => node.props.title), ['askHtmlElement', 'comment', 'selectWholeArtboard'])
+  const ask = buttons.find((node) => node.props.title === 'askHtmlElement')
+  const comment = buttons.find((node) => node.props.title === 'comment')
+  const whole = buttons.find((node) => node.props.title === 'selectWholeArtboard')
+  ask.props.onClick()
+  assert.deepEqual(calls.at(-1), ['patch', { askOpen: true }])
+  comment.props.onClick()
+  assert.deepEqual(calls.at(-1), ['comment'])
+  whole.props.onClick()
+  assert.deepEqual(calls.at(-1), ['patch', { htmlTarget: null }])
+  const name = nodes.find((node) => node.props && node.props.className === 'dsh-ds-selection-bar-name')
+  assert.match(JSON.stringify(name), /htmlElement/)
+  assert.match(JSON.stringify(name), /<button>/)
+
+  nodes.length = 0
+  tree = ui.SelectionOverlay({ store, state: { ...state, htmlTarget: null }, absMap, t: (key) => key })
+  collect(tree)
+  const wholeBox = nodes.find((node) => node.props && node.props.className === 'dsh-ds-sel')
+  assert.equal(wholeBox.props.style.left, 40)
+  assert.equal(wholeBox.props.style.top, 30)
+  assert.equal(wholeBox.props.style.width, 390)
+  assert.equal(nodes.filter((node) => String(node.props && node.props.className || '').startsWith('dsh-ds-handle ')).length, 8)
+})
+
+test('Esc backs out of an HTML element to its artboard and ordinary selection clears a stale HTML target', () => {
+  const base = makeDoc()
+  const frame = {
+    ...base.nodes[0], id: 'f1', name: '动态页', mode: 'html',
+    html: '<!doctype html><main><button>点我</button></main>', children: [], autoHeight: false, minHeight: 0,
+  }
+  const doc = { ...base, nodes: [frame], pages: [{ ...base.pages[0], nodes: [frame] }], comments: [] }
+  const store = makeStore(doc)
+  const target = { frameId: 'f1', selector: 'main:nth-child(1) > button:nth-child(1)', box: { left: 10, top: 20, width: 80, height: 32 } }
+  store.setSelection(['f1'])
+  store.patch({ htmlTarget: target })
+  store.escapeSelection()
+  assert.equal(store.state.htmlTarget, null)
+  assert.deepEqual(store.state.selection, ['f1'])
+  store.escapeSelection()
+  assert.deepEqual(store.state.selection, [])
+  store.setSelection(['f1'])
+  store.patch({ htmlTarget: target })
+  store.setSelection(['f1'])
+  assert.equal(store.state.htmlTarget, null, 'picking a layer again starts from the layer, not an old DOM element')
+  store.dispose()
+})
+
+test('Ask AI shows the selected HTML element context before sending', () => {
+  const base = makeDoc()
+  const frame = {
+    ...base.nodes[0], id: 'f1', name: '动态页', mode: 'html',
+    html: '<!doctype html><main><button>点我</button></main>', children: [], autoHeight: false, minHeight: 0,
+  }
+  const doc = { ...base, nodes: [frame], pages: [{ ...base.pages[0], nodes: [frame] }], comments: [] }
+  const fakeReact = {
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: { ...(props || {}), children: children.flat(Infinity).filter((item) => item !== null && item !== undefined && item !== false) },
+      }
+    },
+    useRef: () => ({ current: null }),
+    useEffect() {},
+  }
+  const ui = captured.factory((name) => (name === 'react' ? fakeReact : {})).__test
+  const selector = 'main:nth-child(1) > button:nth-child(1)'
+  const state = {
+    zoom: 2, selection: ['f1'], doc, askOpen: true, askDraft: '', askSending: false, commentPick: false,
+    htmlTarget: { frameId: 'f1', selector, box: { left: 10, top: 20, width: 80, height: 32 } },
+  }
+  const store = { pageComments: () => [], patch() {}, toggleCommentPick() {}, queueRequest() {}, ask() {} }
+  const nodes = []
+  const collect = (node) => {
+    if (!node || typeof node !== 'object') return
+    nodes.push(node)
+    if (Array.isArray(node.props && node.props.children)) node.props.children.forEach(collect)
+  }
+  collect(ui.AskBar({ store, state, t: (key) => key }))
+  const context = nodes.find((node) => node.props && node.props.className === 'dsh-ds-ask-htmlcontext')
+  assert.ok(context, 'the open Ask AI box shows which HTML element the prompt applies to')
+  assert.match(JSON.stringify(context), /<button>/)
+  assert.ok(JSON.stringify(context).includes(selector))
+  const input = nodes.find((node) => node.props && node.props.className === 'dsh-ds-ask-input')
+  assert.equal(input.props.title, 'askHtmlContext')
+})
+
+test('workbench and frame player keep independent preview sessions', async () => {
+  const base = makeDoc()
+  const dynamic = {
+    ...base.nodes[0], id: 'dyn-a', name: '动态 A', mode: 'html', html: '<!doctype html><h1>A</h1>',
+    children: [], autoHeight: false, minHeight: 0,
+  }
+  const other = {
+    ...dynamic, id: 'dyn-b', name: '动态 B', w: 320, h: 480, html: '<!doctype html><h1>B</h1>',
+  }
+  const doc = { ...base, nodes: [dynamic, other], pages: [{ ...base.pages[0], nodes: [dynamic, other] }] }
+  const store = makeStore(doc)
+  store.locale = 'zh'
+  const previousFetch = globalThis.fetch
+  const requests = []
+  const opened = []
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push({ url, body })
+    if (url.endsWith('/preview/start')) {
+      const token = body.previewId === 'workbench' ? 'workbench-token' : 'play-token'
+      return { ok: true, text: async () => JSON.stringify({ ok: true, url: `http://127.0.0.1:4321/preview/${token}/` }) }
+    }
+    return { ok: true, text: async () => '{"ok":true}' }
+  }
+  store.openPreview = (url) => { opened.push(url); return true }
+  try {
+    await store.previewHtml()
+    await store.playFrame(dynamic.id)
+    assert.equal(opened[0], 'http://127.0.0.1:4321/preview/workbench-token/')
+    assert.equal(opened[1], 'http://127.0.0.1:4321/preview/play-token/board/' + encodeURIComponent(dynamic.id))
+    assert.equal(requests[0].body.previewId, 'workbench')
+    assert.equal(requests[0].body.snapshot.pages[0].artboards.length, 2)
+    assert.equal(requests[1].body.previewId, 'play:' + dynamic.id)
+    assert.equal(requests[1].body.snapshot.pages[0].artboards.length, 1)
+    assert.equal(requests[1].body.snapshot.pages[0].artboards[0].id, dynamic.id)
+
+    const next = JSON.parse(JSON.stringify(store.state.doc))
+    next.nodes[0].html = '<!doctype html><h1>A2</h1>'
+    store.patch({ doc: next })
+    await store.pushPreview()
+    assert.equal(requests.length, 4)
+    const published = requests.slice(2)
+    assert.ok(published.every((request) => request.url === '/dsh-designer/preview/publish'))
+    assert.equal(published[0].body.previewId, 'workbench')
+    assert.equal(published[0].body.snapshot.pages[0].artboards.length, 2)
+    assert.equal(published[1].body.previewId, 'play:' + dynamic.id)
+    assert.equal(published[1].body.snapshot.pages[0].artboards.length, 1)
+    assert.equal(published[1].body.snapshot.pages[0].artboards[0].html, '<!doctype html><h1>A2</h1>')
+    await store.pushPreview()
+    assert.equal(requests.length, 4)
+  } finally {
+    store.dispose()
+    globalThis.fetch = previousFetch
+  }
 })

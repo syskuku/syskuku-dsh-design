@@ -281,3 +281,19 @@ test('dynamic HTML frames keep interactive HTML as fixed-size leaf frames', () =
     (error) => error.code === 'invalid-parent',
   )
 })
+
+test('HTML element selectors on comments survive document normalization', () => {
+  const doc = normalizeDoc({
+    schema: SCHEMA_VERSION,
+    nodes: [],
+    comments: [
+      {
+        id: 'c1', nodeId: 'f1', nodeName: '动态页', text: '让按钮更醒目',
+        x: 20, y: 40, htmlSelector: 'main:nth-child(1) > button:nth-child(1)',
+      },
+      { id: 'c2', nodeId: 'f1', nodeName: '动态页', text: '旧评论', x: 1, y: 2 },
+    ],
+  })
+  assert.equal(doc.comments[0].htmlSelector, 'main:nth-child(1) > button:nth-child(1)')
+  assert.equal('htmlSelector' in doc.comments[1], false)
+})

@@ -306,6 +306,14 @@ test('live preview service starts on loopback, publishes snapshots and closes cl
     assert.match(boardWithBack, /返回预览工作台/)
     assert.match(boardWithBack, /href="\.\.\/"/)
     assert.equal((await fetch(previewUrl + 'board/not-there')).status, 404)
+    const signatureOf = (html) => /data-signature="([^"]+)"/.exec(html)[1]
+    const initialSignature = signatureOf(board)
+    state = await call(route, 'POST', '/dsh-designer/preview/publish', {
+      sessionId: 's1', snapshot: { ...snapshot, title: 'Only metadata changed', updatedAt: 'later' },
+    })
+    assert.equal(state.body.ok, true)
+    const boardAfterMetadata = await (await fetch(previewUrl + 'board/frame-1')).text()
+    assert.equal(signatureOf(boardAfterMetadata), initialSignature, 'unrelated snapshot changes must not reload the standalone page')
 
     const origin = new URL(previewUrl).origin
     const unknown = await fetch(origin + '/preview/not-the-token/')
@@ -322,6 +330,25 @@ test('live preview service starts on loopback, publishes snapshots and closes cl
     const next = await (await fetch(previewUrl + 'state')).json()
     assert.equal(next.snapshot.title, 'Updated live design')
     assert.match(await (await fetch(previewUrl + 'board/frame-1')).text(), />updated board<span[^>]*__syskukuSignature/)
+
+    // A player tab owns a separate channel and snapshot from the workbench tab.
+    state = await call(route, 'POST', '/dsh-designer/preview/start', {
+      sessionId: 's1', previewId: 'play:frame-1', snapshot,
+    })
+    assert.equal(state.status, 200)
+    const playerUrl = state.body.url
+    assert.notEqual(playerUrl, previewUrl)
+    state = await call(route, 'POST', '/dsh-designer/preview/publish', {
+      sessionId: 's1', previewId: 'play:frame-1', snapshot: { ...snapshot, title: 'Player design' },
+    })
+    assert.equal(state.body.ok, true)
+    assert.equal((await (await fetch(playerUrl + 'state')).json()).snapshot.title, 'Player design')
+    assert.equal((await (await fetch(previewUrl + 'state')).json()).snapshot.title, 'Updated live design')
+    state = await call(route, 'POST', '/dsh-designer/preview/start', {
+      sessionId: 's1', previewId: 'bad id!', snapshot,
+    })
+    assert.equal(state.status, 400)
+    assert.equal(state.body.code, 'invalid-preview')
 
     await dispose()
   } finally {
